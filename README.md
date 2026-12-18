@@ -27,6 +27,8 @@
 
 ## What is HomeBox
 
+> **Nimi Desktop Adaptation**: Adapted from upstream [sysadminsmedia/homebox](https://github.com/sysadminsmedia/homebox) (AGPL-3.0, baseline commit `1c4bda3d116527049f8a478139c9379dc757d11e`, tag `v0.27.1`) for the Nimi `native` Electron carrier with an embedded pure-Go SQLite companion backend and on-demand Nimi AI Home Cataloger & Receipt OCR. See [`NIMI_APP.md`](./NIMI_APP.md) for desktop usage details.
+
 HomeBox is the inventory and organization system built for the Home User! With a focus on simplicity and ease of use, Homebox is the perfect solution for your home inventory, organization, and management needs. While developing this project, We've tried to keep the following principles in mind:
 
 - 🧘 _Simple but Expandable_ - Homebox is designed to be simple and easy to use. No complicated setup or configuration required. But expandable to whatever level of infrastructure you want to put into it.

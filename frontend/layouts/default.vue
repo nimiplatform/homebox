@@ -27,6 +27,7 @@
     <CollectionCreateModal />
     <CollectionJoinModal />
     <CollectionInviteCreateModal />
+    <NimiHomeboxAssistantDialog v-model:open="showNimiAssistant" />
     <SidebarProvider :default-open="sidebarState">
       <Sidebar collapsible="icon" :mobile-title="$t('global.main_navigation')">
         <!--
@@ -179,6 +180,15 @@
                     <span>{{ $t("menu.scanner") }}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                <SidebarMenuItem v-if="preferences.displayLegacyHeader">
+                  <SidebarMenuButton
+                    tooltip="AI Home Cataloger"
+                    @click.prevent="showNimiAssistant = true"
+                  >
+                    <MdiAutoFix />
+                    <span>AI Home Cataloger</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroup>
           </SidebarContent>
@@ -239,6 +249,18 @@
                   <MdiQrcodeScan aria-hidden="true" />
                 </Button>
               </div>
+              <div>
+                <Button
+                  size="icon"
+                  variant="default"
+                  data-testid="nimi-homebox-ai-btn"
+                  aria-label="AI Home Cataloger"
+                  title="AI Home Cataloger"
+                  @click="showNimiAssistant = true"
+                >
+                  <MdiAutoFix aria-hidden="true" />
+                </Button>
+              </div>
             </div>
           </header>
 
@@ -281,6 +303,7 @@
   import MdiFileTree from "~icons/mdi/file-tree";
   import MdiTagMultiple from "~icons/mdi/tag-multiple";
   import MdiMagnify from "~icons/mdi/magnify";
+  import MdiAutoFix from "~icons/mdi/auto-fix";
   import MdiQrcodeScan from "~icons/mdi/qrcode-scan";
   import MdiAccount from "~icons/mdi/account";
   import MdiCog from "~icons/mdi/cog";
@@ -336,6 +359,7 @@
   import CollectionCreateModal from "~/components/Collection/CreateModal.vue";
   import CollectionJoinModal from "~/components/Collection/JoinModal.vue";
   import CollectionInviteCreateModal from "~/components/Collection/InviteCreateModal.vue";
+  import NimiHomeboxAssistantDialog from "~/components/Nimi/HomeboxAssistantDialog.vue";
 
   function skipToContent() {
     const main = document.getElementById("main-content");
@@ -363,6 +387,7 @@
   });
 
   const search = ref("");
+  const showNimiAssistant = ref(false);
 
   const triggerSearch = () => {
     if (search.value) {
@@ -597,6 +622,6 @@
 
   async function logout() {
     await authCtx.logout(api);
-    navigateTo("/");
+    navigateTo("/?logged_out=1");
   }
 </script>

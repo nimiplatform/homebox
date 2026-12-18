@@ -70,3 +70,13 @@ frontend/test-results/
 frontend/playwright-report/
 frontend/blob-report/
 frontend/playwright/.cache/
+
+# Nimi Desktop / Electron / Vite artifacts
+dist/
+dist-electron/
+dist-electron-package/
+dist-web/
+**/.vite/
+.nimi/local/
+*.nimiapp
+

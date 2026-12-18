@@ -25,6 +25,29 @@ const RECONNECT_MAX_DELAY_MS = 30000;
 
 const listeners = new Map<ServerEvent, (() => void)[]>();
 
+export function emitLocalServerEvent(event: ServerEvent) {
+  listeners.get(event)?.forEach(callback => {
+    try {
+      callback();
+    } catch (error) {
+      console.error("local server event listener failed", error);
+    }
+  });
+}
+
+function shouldUseWebSocketEvents(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const { hostname, port } = window.location;
+  // In Nimi Desktop Electron, HTTP requests are proxied over custom protocol.handle
+  // without a raw WebSocket proxy; mutations trigger in-app refresh events directly.
+  if (hostname === "homebox.invalid" || port === "4429") {
+    return false;
+  }
+  return true;
+}
+
 function getWebSocketProtocols() {
   const auth = useAuthContext();
   if (!auth.attachmentToken) {
@@ -65,6 +88,9 @@ function scheduleReconnect(onmessage: (m: EventMessage) => void) {
 }
 
 function connect(onmessage: (m: EventMessage) => void) {
+  if (!shouldUseWebSocketEvents()) {
+    return;
+  }
   let protocol = "ws";
   if (window.location.protocol === "https:") {
     protocol = "wss";

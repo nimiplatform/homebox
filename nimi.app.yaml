@@ -1,0 +1,83 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.homebox
+public_slug: homebox
+carriers:
+  - native
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: Homebox
+    summary: Local-first home inventory, warranty, maintenance, and QR organization system with an embedded Go and SQLite engine, plus an on-demand Nimi AI Home Cataloger and receipt OCR assistant.
+  zh:
+    display_name: Homebox 家庭物品资产管理
+    summary: 本地优先的家庭物品清单、保修、维护与二维码管理系统，内置纯 Go 与 SQLite 引擎，并按需提供 Nimi AI 物品编目助手与票据 OCR 识别。
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: cataloger
+    capability_contract: text.generate
+    label: AI Home Cataloger & Warranty Assistant
+    description: Parses item or purchase notes into structured Homebox item drafts (location, price, warranty, serial/model, tags) and generates grounded inventory and insurance summaries.
+    required: true
+  - slot_id: ocr
+    capability_contract: document.ocr
+    label: Receipt & Serial Label OCR
+    description: Optional document OCR model that extracts product, price, date, warranty, and serial number text from a local receipt or label photo for review before saving.
+    required: false
+storage_policy:
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (homebox-data/homebox.db)
+      purpose: Local SQLite home inventory database, locations, tags, items, warranties, maintenance logs, and templates
+      expected_size_band: A few MB to hundreds of MB depending on inventory size
+    - path_pattern: Electron userData within the Nimi host profile (homebox-data/storage/)
+      purpose: Local item photos, receipts, warranty PDFs, thumbnails, and collection exports
+      expected_size_band: A few MB to several GB depending on uploaded attachments
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4429
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/homebox-nimi-shell-win32-x64
+      runtime_entry: payload/homebox-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/homebox-nimi-shell-darwin-arm64
+      runtime_entry: payload/homebox-nimi-shell.app/Contents/MacOS/homebox-nimi-shell
+      build_command: pnpm run build:electron:production
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: in-app-only
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: not-applicable
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: SysAdminsMedia and Homebox contributors; Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/homebox
+  support_url: https://github.com/nimiplatform/homebox/issues

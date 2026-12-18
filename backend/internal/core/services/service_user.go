@@ -393,6 +393,12 @@ func (svc *UserService) createSessionToken(ctx context.Context, userID uuid.UUID
 	}, nil
 }
 
+// IssueLocalSession issues a standard long-lived session + attachment token pair for an
+// already-provisioned local single-household user in embedded desktop mode.
+func (svc *UserService) IssueLocalSession(ctx context.Context, userID uuid.UUID) (UserAuthTokenDetail, error) {
+	return svc.createSessionToken(ctx, userID, true)
+}
+
 // Login is the main local-credential login path. The span and its sub-spans capture
 // every branch (user-not-found, OIDC-only user, password mismatch, password rehash)
 // so an intermittent password rejection trace points directly at the failing step.

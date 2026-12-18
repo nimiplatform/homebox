@@ -1,6 +1,7 @@
 import { PublicApi } from "~~/lib/api/public";
 import { UserClient } from "~~/lib/api/user";
 import { Requests } from "~~/lib/requests";
+import { emitLocalServerEvent, ServerEvent } from "./use-server-events";
 
 export type Observer = {
   handler: (r: Response, req?: RequestInit) => void;
@@ -37,8 +38,19 @@ export function useUserApi(): UserClient {
     headers["X-Tenant"] = prefs.value.collectionId;
   }
 
-  const requests = new Requests("", "", headers);
+  const requests = new Requests("", () => authCtx.bearerToken, headers);
   requests.addResponseInterceptor(logger);
+  requests.addResponseInterceptor((r, req) => {
+    const method = (req?.method || "GET").toUpperCase();
+    if (!r.ok || method === "GET" || method === "HEAD") {
+      return;
+    }
+    if (r.url.includes("/api/v1/entities")) {
+      emitLocalServerEvent(ServerEvent.EntityMutation);
+    } else if (r.url.includes("/api/v1/tags")) {
+      emitLocalServerEvent(ServerEvent.TagMutation);
+    }
+  });
   requests.addResponseInterceptor(async r => {
     if (r.status === 401) {
       console.error("unauthorized request, invalidating session");

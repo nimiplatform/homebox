@@ -1,11 +1,47 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineNuxtConfig } from "nuxt/config";
+import {
+  parseAppManifestV2,
+  projectShellBootstrapFromManifest,
+  serializeSafeJsonForScript,
+} from "@nimiplatform/app-tools/vite";
+
+const FRONTEND_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(FRONTEND_DIR, "..");
+const NIMI_MANIFEST = parseAppManifestV2(readFileSync(path.join(REPO_ROOT, "nimi.app.yaml"), "utf8"));
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const NIMI_SHELL_BOOTSTRAP = projectShellBootstrapFromManifest(NIMI_MANIFEST, {
+  carrier: "native",
+  ...(IS_PRODUCTION ? {} : { shellVersion: "dev" }),
+});
 
 // https://v3.nuxtjs.org/api/configuration/nuxt.config
 export default defineNuxtConfig({
   ssr: false,
+  buildDir: "node_modules/.cache/nuxt",
+
+  devServer: {
+    host: "127.0.0.1",
+    port: 4429,
+  },
 
   components: {
     dirs: [],
+  },
+
+  vue: {
+    compilerOptions: {
+      isCustomElement: (tag: string) => tag === "nimi-shell" || tag === "nimi-model-pill",
+    },
+  },
+
+  vite: {
+    cacheDir: path.join(REPO_ROOT, ".vite"),
+    define: {
+      __NIMI_APP_SHELL_BOOTSTRAP__: JSON.stringify(NIMI_SHELL_BOOTSTRAP),
+    },
   },
 
   build: {
@@ -16,7 +52,6 @@ export default defineNuxtConfig({
     "@nuxtjs/tailwindcss",
     "@pinia/nuxt",
     "@vueuse/nuxt",
-    "@vite-pwa/nuxt",
     "unplugin-icons/nuxt",
     "shadcn-nuxt",
     "@nuxt/eslint",
@@ -26,12 +61,8 @@ export default defineNuxtConfig({
     config: {},
   },
 
-  // Runtime config for OpenTelemetry
-  // Note: otelEnabled is determined automatically by querying the backend status endpoint.
-  // When the backend has telemetry enabled, the frontend will automatically enable it.
   runtimeConfig: {
     public: {
-      // OpenTelemetry configuration (can be overridden by environment variables)
       otelServiceName: process.env.NUXT_PUBLIC_OTEL_SERVICE_NAME || "homebox-frontend",
       otelServiceVersion: process.env.NUXT_PUBLIC_OTEL_SERVICE_VERSION || "1.0.0",
       otelSampleRate: process.env.NUXT_PUBLIC_OTEL_SAMPLE_RATE || "1.0",
@@ -39,81 +70,25 @@ export default defineNuxtConfig({
     },
   },
 
-  nitro: {
-    // Dev proxy always runs at root — subpath is only relevant in production
-    // where the Go backend handles it.
-    devProxy: {
-      "/api": {
-        target: "http://localhost:7745/api",
-        ws: true,
-        changeOrigin: true,
-      },
-    },
-  },
-
   app: {
-    // cdnURL "./" produces relative asset paths in the built HTML (e.g. ./_nuxt/app.js).
-    // These are resolved by the <base href> tag that the Go backend injects at runtime.
+    baseURL: "/",
     cdnURL: "./",
     head: {
-      script: [{ src: "./set-theme.js" }],
+      base: { href: "/" },
+      script: [
+        { innerHTML: 'window.__HOMEBOX_BASE__="/";' },
+        {
+          id: "nimi-shell-bootstrap",
+          type: "application/json",
+          innerHTML: serializeSafeJsonForScript(NIMI_SHELL_BOOTSTRAP),
+        },
+        { src: "./set-theme.js" },
+      ],
     },
   },
 
   css: ["@/assets/css/main.css"],
 
-  pwa: {
-    workbox: {
-      navigateFallbackDenylist: [/\/api\/v\d+/],
-      cleanupOutdatedCaches: true,
-      runtimeCaching: [
-        {
-          urlPattern: /\/api\/v\d+/,
-          handler: "NetworkFirst",
-          method: "GET",
-          options: {
-            cacheName: "api-cache",
-            cacheableResponse: { statuses: [0, 200] },
-            expiration: { maxAgeSeconds: 60 * 60 * 24 },
-          },
-        },
-      ],
-    },
-    registerType: "autoUpdate",
-    injectRegister: "script",
-    injectManifest: {
-      swSrc: "sw.js",
-    },
-    devOptions: {
-      // Enable to troubleshoot during development
-      enabled: false,
-    },
-    manifest: {
-      name: "Homebox",
-      short_name: "Homebox",
-      description: "Home Inventory App",
-      theme_color: "#5b7f67",
-      start_url: "./home",
-      icons: [
-        {
-          src: "pwa-192x192.png",
-          sizes: "192x192",
-          type: "image/png",
-        },
-        {
-          src: "pwa-512x512.png",
-          sizes: "512x512",
-          type: "image/png",
-        },
-        {
-          src: "pwa-512x512.png",
-          sizes: "512x512",
-          type: "image/png",
-          purpose: "any maskable",
-        },
-      ],
-    },
-  },
   postcss: {
     plugins: {
       tailwindcss: {},

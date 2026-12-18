@@ -20,6 +20,7 @@
   import FormCheckbox from "~/components/Form/Checkbox.vue";
   import PasswordScore from "~/components/global/PasswordScore.vue";
   import { PASSWORD_MIN_LENGTH, PASSWORD_RULES } from "~/lib/passwords";
+  import { ensureLocalHomeboxSession } from "~~/nimi/local-session";
 
   const { t } = useI18n();
 
@@ -161,9 +162,18 @@
     registerForm.value = false;
   }
 
-  onMounted(() => {
+  onMounted(async () => {
     if (groupToken.value !== "") {
       registerForm.value = true;
+    }
+
+    if (route.query.logged_out !== "1" && !ctx.isAuthorized()) {
+      const localResult = await ensureLocalHomeboxSession();
+      if (localResult.ready && localResult.session) {
+        ctx.setLocalSession(localResult.session);
+        await navigateTo("/home");
+        return;
+      }
     }
 
     // Handle OIDC error notifications from URL parameters
@@ -196,8 +206,24 @@
   });
 
   const loading = ref(false);
+  const openingLocalHousehold = ref(false);
   const loginPassword = ref("");
   const redirectTo = useState("authRedirect");
+
+  async function openLocalHousehold() {
+    openingLocalHousehold.value = true;
+    try {
+      const result = await ensureLocalHomeboxSession(globalThis.fetch, { force: true });
+      if (result.ready && result.session) {
+        ctx.setLocalSession(result.session);
+        await navigateTo("/home");
+      } else {
+        toast.error("Local Homebox inventory service is unavailable.");
+      }
+    } finally {
+      openingLocalHousehold.value = false;
+    }
+  }
 
   async function login() {
     loading.value = true;
@@ -447,9 +473,19 @@
                     class="w-full"
                     type="submit"
                     :class="loading ? 'loading' : ''"
-                    :disabled="loading"
+                    :disabled="loading || openingLocalHousehold"
                   >
                     {{ $t("index.login") }}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    class="w-full"
+                    :disabled="loading || openingLocalHousehold"
+                    @click="openLocalHousehold"
+                  >
+                    Open Local Household
                   </Button>
 
                   <div

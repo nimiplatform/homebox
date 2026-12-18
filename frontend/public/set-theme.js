@@ -1,6 +1,7 @@
 try {
-  console.log("Setting theme");
-  const theme = JSON.parse(localStorage.getItem("homebox/preferences/location")).theme;
+  const raw = localStorage.getItem("homebox/preferences/location");
+  const parsed = raw ? JSON.parse(raw) : null;
+  const theme = parsed && typeof parsed === "object" ? parsed.theme : null;
   if (theme) {
     document.documentElement.setAttribute("data-theme", theme);
     document.documentElement.classList.add("theme-" + theme);

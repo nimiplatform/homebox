@@ -246,6 +246,10 @@ func run(cfg *config.Config) error {
 		middleware.StripSlashes,
 	)
 
+	if nimiHostKey := os.Getenv("HOMEBOX_NIMI_HOST_KEY"); nimiHostKey != "" {
+		router.Use(nimiHostKeyMiddleware(nimiHostKey))
+	}
+
 	chain := errchain.New(mid.Errors(logger))
 
 	app.mountRoutes(router, chain, app.repos)
@@ -298,8 +302,21 @@ func run(cfg *config.Config) error {
 			log.Info().Msgf("Server is running on %s", cfg.Web.Host)
 			return httpserver.Serve(listener)
 		}
-		log.Info().Msgf("Server is running on %s:%s", cfg.Web.Host, cfg.Web.Port)
-		return httpserver.ListenAndServe()
+		ln, err := net.Listen("tcp", httpserver.Addr)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if closeErr := ln.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+				log.Error().Err(closeErr).Msg("failed to close tcp listener")
+			}
+		}()
+		boundPort := ln.Addr().(*net.TCPAddr).Port
+		log.Info().Msgf("Server is running on %s", ln.Addr().String())
+		if os.Getenv("HOMEBOX_NIMI_READY_STDOUT") == "1" {
+			fmt.Fprintf(os.Stdout, "__NIMI_HOMEBOX_READY__={\"ready\":%d}\n", boundPort)
+		}
+		return httpserver.Serve(ln)
 	})
 
 	// Start Reoccurring Tasks

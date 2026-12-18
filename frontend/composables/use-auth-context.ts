@@ -2,9 +2,17 @@ import type { CookieRef } from "nuxt/app";
 import type { PublicApi } from "~~/lib/api/public";
 import type { UserOut } from "~~/lib/api/types/data-contracts";
 import type { UserClient } from "~~/lib/api/user";
+import {
+  clearStoredLocalSession,
+  normalizeBearerToken,
+  readStoredLocalSession,
+  writeStoredLocalSession,
+  type StoredLocalSession,
+} from "~~/nimi/local-session";
 
 export interface IAuthContext {
   get token(): boolean | null;
+  get bearerToken(): string;
   get attachmentToken(): string | null;
 
   /**
@@ -18,7 +26,12 @@ export interface IAuthContext {
   isAuthorized(): boolean;
 
   /**
-   * Invalidates the session by removing the token and the expiresAt.
+   * Applies a locally provisioned Nimi desktop session token pair.
+   */
+  setLocalSession(session: StoredLocalSession): void;
+
+  /**
+   * Invalidates the session by removing cookies and local bearer tokens.
    */
   invalidateSession(): void;
 
@@ -28,7 +41,7 @@ export interface IAuthContext {
   logout(api: UserClient): ReturnType<UserClient["user"]["logout"]>;
 
   /**
-   * Logs in the user and sets the authorization context via cookies
+   * Logs in the user and sets the authorization context via cookies and local bearer storage.
    */
   login(api: PublicApi, email: string, password: string, stayLoggedIn: boolean): ReturnType<PublicApi["login"]>;
 }
@@ -43,13 +56,18 @@ class AuthContext implements IAuthContext {
   private _token: CookieRef<string | null>;
   private _attachmentToken: CookieRef<string | null>;
 
+  get bearerToken(): string {
+    return readStoredLocalSession()?.token ?? "";
+  }
+
   get token() {
     // @ts-expect-error sometimes it's a boolean I guess?
-    return this._token.value === "true" || this._token.value === true;
+    const cookieAuthed = this._token.value === "true" || this._token.value === true;
+    return cookieAuthed || Boolean(this.bearerToken);
   }
 
   get attachmentToken() {
-    return this._attachmentToken.value;
+    return this._attachmentToken.value || readStoredLocalSession()?.attachmentToken || null;
   }
 
   private constructor(token: string, attachmentToken: string) {
@@ -74,8 +92,15 @@ class AuthContext implements IAuthContext {
     return this.token;
   }
 
+  setLocalSession(session: StoredLocalSession) {
+    writeStoredLocalSession(session);
+    this._token.value = "true";
+    this._attachmentToken.value = session.attachmentToken;
+  }
+
   invalidateSession() {
     this.user = undefined;
+    clearStoredLocalSession();
 
     // Delete the cookies
     this._token.value = null;
@@ -93,6 +118,13 @@ class AuthContext implements IAuthContext {
         expires: expiresAt,
       });
       this._attachmentToken.value = r.data.attachmentToken;
+      if (r.data.token) {
+        writeStoredLocalSession({
+          token: normalizeBearerToken(r.data.token),
+          attachmentToken: r.data.attachmentToken ?? "",
+          expiresAt: typeof r.data.expiresAt === "string" ? r.data.expiresAt : expiresAt.toISOString(),
+        });
+      }
     }
 
     return r;
@@ -100,11 +132,7 @@ class AuthContext implements IAuthContext {
 
   async logout(api: UserClient) {
     const r = await api.user.logout();
-
-    if (!r.error) {
-      this.invalidateSession();
-    }
-
+    this.invalidateSession();
     return r;
   }
 }
