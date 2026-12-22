@@ -11,7 +11,7 @@ import {
 const FRONTEND_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(FRONTEND_DIR, "..");
 const NIMI_MANIFEST = parseAppManifestV2(readFileSync(path.join(REPO_ROOT, "nimi.app.yaml"), "utf8"));
-const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const IS_PRODUCTION = process.env.NODE_ENV === "production" || process.env.NIMI_APP_PRODUCTION === "true";
 const NIMI_SHELL_BOOTSTRAP = projectShellBootstrapFromManifest(NIMI_MANIFEST, {
   carrier: "native",
   ...(IS_PRODUCTION ? {} : { shellVersion: "dev" }),

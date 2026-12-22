@@ -343,13 +343,48 @@ function extractWarrantyYearsFromText(text: string): number | null {
 }
 
 function extractStoredInLocation(text: string): string {
-  const match = text.match(/(?:stored in|located in|kept in|in the|in|存放在|放在)\s+([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff\s'-]{1,50}?)(?:[.,;]|$)/iu);
+  const labeledMatch = text.match(
+    /(?:^|[\r\n,;])\s*(?:location|room|storage location|stored at|位置|存放位置)\s*[:：]\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff\s'-]{1,60}?)(?:[\r\n.,;]|$)/iu,
+  );
+  if (labeledMatch?.[1]) {
+    return labeledMatch[1].trim();
+  }
+  const match = text.match(/(?:stored in|located in|kept in|in the|in|存放在|放在)\s+([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff\s'-]{1,50}?)(?:[\r\n.,;]|$)/iu);
   return match?.[1]?.trim() ?? '';
 }
 
 function extractStoreVendor(text: string): string {
-  const match = text.match(/(?:at|from)\s+([A-Z][A-Za-z0-9&'. -]{1,35}?)(?:,|\.|;|\s+for\b|\s+with\b|\s+stored\b|$)/u);
+  const match = text.match(/(?:at|from)\s+([A-Z][A-Za-z0-9&'. -]{1,35}?)(?:,|\.|;|\r|\n|\s+for\b|\s+with\b|\s+stored\b|$)/u);
   return match?.[1]?.trim() ?? '';
+}
+
+export function extractSerialNumberFromText(text: string): string {
+  const match = text.match(/(?:S\/N|Serial(?:\s*(?:No\.?|Number|#))?|序列号)\s*[:：#-]?\s*([A-Za-z0-9][A-Za-z0-9._/-]{2,60})/iu);
+  return match?.[1]?.trim().replace(/[.,;]+$/u, '') ?? '';
+}
+
+export function extractModelNumberFromText(text: string): string {
+  const labeled = text.match(/(?:Model(?:\s*(?:No\.?|Number|#))?|M\/N|型号)\s*[:：#-]?\s*([A-Za-z0-9][A-Za-z0-9._/-]{1,40})/iu);
+  if (labeled?.[1]) {
+    const candidate = labeled[1].trim().replace(/[.,;]+$/u, '');
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(candidate)) {
+      return candidate;
+    }
+  }
+  const serial = extractSerialNumberFromText(text);
+  const firstLine = text.split(/\r?\n/u)[0] ?? '';
+  const tokens = firstLine.match(/\b[A-Z]{1,6}-[A-Z0-9]{2,}[A-Z0-9-]*\b|\b[A-Z]{2,5}\d{2,}[A-Z0-9]*\b/gu) ?? [];
+  for (const token of tokens) {
+    if (serial && token.toLowerCase() === serial.toLowerCase()) continue;
+    if (/^\d{4}-\d{2}-\d{2}$/u.test(token)) continue;
+    return token;
+  }
+  return '';
+}
+
+export function extractManufacturerFromText(text: string): string {
+  const labeled = text.match(/(?:^|[\r\n,;])\s*(?:manufacturer|brand|make|品牌)\s*[:：]\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff &'.-]{1,40}?)(?:[\r\n.,;]|$)/iu);
+  return labeled?.[1]?.trim() ?? '';
 }
 
 const TAG_KEYWORD_HINTS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
@@ -476,9 +511,9 @@ export function parseItemDraftFromOutput(
       locationId: locMatch.locationId,
       locationName: locMatch.locationName,
       createNewLocation: locMatch.createNewLocation,
-      manufacturer: readString(parsedJson['manufacturer'], 255),
-      modelNumber: readString(parsedJson['modelNumber'], 255),
-      serialNumber: readString(parsedJson['serialNumber'], 255),
+      manufacturer: readString(parsedJson['manufacturer'], 255) || extractManufacturerFromText(fallbackPrompt),
+      modelNumber: readString(parsedJson['modelNumber'], 255) || extractModelNumberFromText(fallbackPrompt),
+      serialNumber: readString(parsedJson['serialNumber'], 255) || extractSerialNumberFromText(fallbackPrompt),
       purchasePrice,
       purchaseDate,
       purchaseFrom: readString(parsedJson['purchaseFrom'], 255) || extractStoreVendor(fallbackPrompt),
@@ -497,10 +532,11 @@ export function parseItemDraftFromOutput(
     return null;
   }
 
-  const fallbackName = trimmedPrompt
+  const firstLine = trimmedPrompt.split(/\r?\n/u).map((line) => line.trim()).find(Boolean) ?? trimmedPrompt;
+  const fallbackName = firstLine
     .replace(/\b(?:bought|purchased|for|at|from|stored in|located in)\b[\s\S]*$/iu, '')
     .trim()
-    .slice(0, 120) || trimmedPrompt.slice(0, 120);
+    .slice(0, 120) || firstLine.slice(0, 120);
 
   const purchaseDate = extractIsoDateFromText(trimmedPrompt);
   const warrantyYears = extractWarrantyYearsFromText(trimmedPrompt);
@@ -515,9 +551,9 @@ export function parseItemDraftFromOutput(
     locationId: locMatch.locationId,
     locationName: locMatch.locationName,
     createNewLocation: locMatch.createNewLocation,
-    manufacturer: '',
-    modelNumber: '',
-    serialNumber: '',
+    manufacturer: extractManufacturerFromText(trimmedPrompt),
+    modelNumber: extractModelNumberFromText(trimmedPrompt),
+    serialNumber: extractSerialNumberFromText(trimmedPrompt),
     purchasePrice: extractPriceFromFreeText(trimmedPrompt),
     purchaseDate,
     purchaseFrom: extractStoreVendor(trimmedPrompt),
@@ -806,4 +842,431 @@ export async function runReceiptOrLabelOcr(
     options.signal?.removeEventListener('abort', handleAbort);
     scope.signal.removeEventListener('abort', handleAbort);
   }
+}
+
+export type StagedAttachmentType = 'receipt' | 'photo' | 'warranty' | 'manual' | 'attachment';
+
+export interface StagedDraftAttachment {
+  readonly id: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly contentFingerprint: string;
+  readonly attachmentType: StagedAttachmentType;
+  readonly includeOnSave: boolean;
+  readonly file?: File | Blob;
+  readonly bytes?: Uint8Array;
+}
+
+export type DuplicateMatchReason = 'serial-number' | 'model-number' | 'name-and-location';
+
+export interface DuplicateInventoryMatch {
+  readonly itemId: string;
+  readonly itemName: string;
+  readonly locationName: string;
+  readonly modelNumber: string;
+  readonly serialNumber: string;
+  readonly matchReason: DuplicateMatchReason;
+}
+
+export type DuplicateResolutionChoice = 'update-existing' | 'create-new';
+
+export function computeAttachmentFingerprint(filename: string, bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i] ?? 0;
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= (b + (i & 0xff)) & 0xff;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  const ext = filename.trim().toLowerCase().split('.').pop() ?? '';
+  return `${bytes.length}:${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}:${ext}`;
+}
+
+export function normalizeAttachmentTitle(filename: string): string {
+  return filename.trim().toLowerCase();
+}
+
+export function stageDraftAttachment(
+  existing: readonly StagedDraftAttachment[],
+  incoming: {
+    readonly filename: string;
+    readonly mimeType: string;
+    readonly bytes: Uint8Array;
+    readonly file?: File | Blob;
+    readonly attachmentType?: StagedAttachmentType;
+    readonly includeOnSave?: boolean;
+  },
+): { readonly attachments: StagedDraftAttachment[]; readonly deduplicated: boolean } {
+  const filename = incoming.filename.trim() || 'receipt.png';
+  const contentFingerprint = computeAttachmentFingerprint(filename, incoming.bytes);
+  if (existing.some((entry) => entry.contentFingerprint === contentFingerprint)) {
+    return { attachments: [...existing], deduplicated: true };
+  }
+  const staged: StagedDraftAttachment = {
+    id: `att-${contentFingerprint}`,
+    filename,
+    mimeType: incoming.mimeType,
+    sizeBytes: incoming.bytes.byteLength,
+    contentFingerprint,
+    attachmentType: incoming.attachmentType ?? 'receipt',
+    includeOnSave: incoming.includeOnSave ?? true,
+    ...(incoming.file ? { file: incoming.file } : {}),
+    bytes: incoming.bytes,
+  };
+  return {
+    attachments: [...existing, staged],
+    deduplicated: false,
+  };
+}
+
+export function resolveExistingLocationMatch(
+  locationName: string,
+  existingLocations: readonly InventoryLocationContext[],
+): InventoryLocationContext | null {
+  const needle = normalizeKey(locationName);
+  if (!needle) {
+    return null;
+  }
+  return existingLocations.find((loc) => normalizeKey(loc.name) === needle) ?? null;
+}
+
+export function findDuplicateInventoryItems(
+  draft: {
+    readonly name: string;
+    readonly locationName?: string;
+    readonly modelNumber?: string;
+    readonly serialNumber?: string;
+  },
+  existingItems: readonly InventoryItemContext[],
+): DuplicateInventoryMatch[] {
+  const draftNameKey = normalizeKey(draft.name);
+  const draftLocKey = normalizeKey(draft.locationName ?? '');
+  const draftModelKey = normalizeKey(draft.modelNumber ?? '');
+  const draftSerialKey = normalizeKey(draft.serialNumber ?? '');
+
+  const rank: Record<DuplicateMatchReason, number> = {
+    'serial-number': 0,
+    'model-number': 1,
+    'name-and-location': 2,
+  };
+
+  const matches: DuplicateInventoryMatch[] = [];
+  for (const item of existingItems) {
+    const itemNameKey = normalizeKey(item.name);
+    const itemLocKey = normalizeKey(item.locationName);
+    const itemModelKey = normalizeKey(item.modelNumber ?? '');
+    const itemSerialKey = normalizeKey(item.serialNumber ?? '');
+
+    let matchReason: DuplicateMatchReason | null = null;
+    if (draftSerialKey && itemSerialKey && draftSerialKey === itemSerialKey) {
+      matchReason = 'serial-number';
+    } else if (
+      draftModelKey
+      && itemModelKey
+      && draftModelKey === itemModelKey
+      && (
+        (draftNameKey && itemNameKey && (draftNameKey === itemNameKey || draftNameKey.includes(itemNameKey) || itemNameKey.includes(draftNameKey)))
+        || (draftLocKey && itemLocKey && draftLocKey === itemLocKey)
+      )
+    ) {
+      matchReason = 'model-number';
+    } else if (
+      draftNameKey
+      && itemNameKey
+      && draftNameKey === itemNameKey
+      && draftLocKey
+      && itemLocKey
+      && draftLocKey === itemLocKey
+    ) {
+      matchReason = 'name-and-location';
+    }
+
+    if (matchReason) {
+      matches.push({
+        itemId: item.id,
+        itemName: item.name,
+        locationName: item.locationName,
+        modelNumber: item.modelNumber ?? '',
+        serialNumber: item.serialNumber ?? '',
+        matchReason,
+      });
+    }
+  }
+
+  return matches.sort((a, b) => rank[a.matchReason] - rank[b.matchReason]);
+}
+
+export interface ReviewedInventoryDraftInput {
+  readonly name: string;
+  readonly description: string;
+  readonly quantity: number;
+  readonly locationId: string;
+  readonly suggestedNewLocationName: string;
+  readonly createNewLocation: boolean;
+  readonly manufacturer: string;
+  readonly modelNumber: string;
+  readonly serialNumber: string;
+  readonly purchasePrice: number;
+  readonly purchaseDate: string;
+  readonly purchaseFrom: string;
+  readonly warrantyExpires: string;
+  readonly warrantyDetails: string;
+  readonly lifetimeWarranty: boolean;
+  readonly insured: boolean;
+  readonly notes: string;
+  readonly tagIds: readonly string[];
+  readonly attachments: readonly StagedDraftAttachment[];
+  readonly requiresOcrConfirmation: boolean;
+  readonly ocrConfirmedByUser: boolean;
+  readonly duplicateResolution?: DuplicateResolutionChoice;
+  readonly targetExistingItemId?: string;
+}
+
+export interface InventoryCommitGateway {
+  readonly listLocations: () => Promise<readonly InventoryLocationContext[]>;
+  readonly listExistingItems: () => Promise<readonly InventoryItemContext[]>;
+  readonly createLocation: (name: string) => Promise<{ readonly id: string; readonly name: string }>;
+  readonly createItem: (payload: {
+    readonly name: string;
+    readonly description: string;
+    readonly parentId: string;
+    readonly quantity: number;
+    readonly manufacturer: string | null;
+    readonly modelNumber: string | null;
+    readonly tagIds: readonly string[];
+  }) => Promise<{ readonly id: string; readonly raw: Record<string, unknown> }>;
+  readonly getItem: (id: string) => Promise<{
+    readonly id: string;
+    readonly raw: Record<string, unknown>;
+    readonly existingAttachmentTitles: readonly string[];
+  }>;
+  readonly updateItem: (id: string, payload: Record<string, unknown>) => Promise<void>;
+  readonly addAttachment: (itemId: string, attachment: StagedDraftAttachment) => Promise<void>;
+}
+
+export type CommitReviewedDraftResult =
+  | {
+      readonly status: 'saved';
+      readonly action: 'created' | 'updated-existing';
+      readonly itemId: string;
+      readonly locationId: string;
+      readonly locationCreated: boolean;
+      readonly locationDeduplicated: boolean;
+      readonly uploadedAttachmentCount: number;
+      readonly skippedDuplicateAttachmentCount: number;
+    }
+  | {
+      readonly status: 'confirmation-required';
+      readonly message: string;
+    }
+  | {
+      readonly status: 'duplicate-resolution-required';
+      readonly matches: readonly DuplicateInventoryMatch[];
+      readonly message: string;
+    };
+
+export async function commitReviewedInventoryDraft(
+  draft: ReviewedInventoryDraftInput,
+  gateway: InventoryCommitGateway,
+): Promise<CommitReviewedDraftResult> {
+  // Fail-closed OCR confirmation boundary: OCR-extracted fields and attachments MUST be
+  // explicitly reviewed and confirmed by the user before any inventory write occurs.
+  if (draft.requiresOcrConfirmation && !draft.ocrConfirmedByUser) {
+    return {
+      status: 'confirmation-required',
+      message: 'Review and confirm the OCR-extracted model number, location, and attachments before saving to inventory.',
+    };
+  }
+
+  const trimmedName = draft.name.trim();
+  if (!trimmedName) {
+    throw new Error('Item name is required before saving to inventory.');
+  }
+
+  const [existingLocations, existingItems] = await Promise.all([
+    gateway.listLocations(),
+    gateway.listExistingItems(),
+  ]);
+
+  const resolvedLocationName = draft.createNewLocation
+    ? draft.suggestedNewLocationName.trim()
+    : (existingLocations.find((loc) => loc.id === draft.locationId)?.name ?? '');
+
+  if (draft.createNewLocation && !resolvedLocationName) {
+    throw new Error('Location name is required before saving to inventory.');
+  }
+  if (!draft.createNewLocation && !draft.locationId) {
+    throw new Error('Location selection is required before saving to inventory.');
+  }
+
+  const duplicates = findDuplicateInventoryItems(
+    {
+      name: trimmedName,
+      locationName: resolvedLocationName,
+      modelNumber: draft.modelNumber,
+      serialNumber: draft.serialNumber,
+    },
+    existingItems,
+  );
+
+  let updateTargetId: string | null = null;
+  if (duplicates.length > 0) {
+    if (!draft.duplicateResolution) {
+      return {
+        status: 'duplicate-resolution-required',
+        matches: duplicates,
+        message: `Potential duplicate inventory item detected (${duplicates[0]?.itemName}). Choose whether to update the existing item or create a new one.`,
+      };
+    }
+    if (draft.duplicateResolution === 'update-existing') {
+      const requestedMatch = draft.targetExistingItemId
+        ? duplicates.find((match) => match.itemId === draft.targetExistingItemId)
+        : undefined;
+      updateTargetId = requestedMatch?.itemId ?? duplicates[0]?.itemId ?? null;
+    }
+  }
+
+  // Deduplicate location creation case-insensitively before creating a new location.
+  let targetLocationId = draft.locationId;
+  let locationCreated = false;
+  let locationDeduplicated = false;
+  if (draft.createNewLocation) {
+    const existingLocation = resolveExistingLocationMatch(resolvedLocationName, existingLocations);
+    if (existingLocation) {
+      targetLocationId = existingLocation.id;
+      locationDeduplicated = true;
+    } else {
+      const createdLocation = await gateway.createLocation(resolvedLocationName);
+      targetLocationId = createdLocation.id;
+      locationCreated = true;
+    }
+  }
+
+  const quantity = Math.max(1, Math.round(Number(draft.quantity) || 1));
+  const purchasePrice = Number.isFinite(draft.purchasePrice) && draft.purchasePrice > 0
+    ? Math.round(draft.purchasePrice * 100) / 100
+    : 0;
+  const tagIds = [...new Set(draft.tagIds.filter(Boolean))];
+
+  let savedItemId: string;
+  let action: 'created' | 'updated-existing';
+  let existingAttachmentTitles: readonly string[] = [];
+
+  if (updateTargetId) {
+    const existingRecord = await gateway.getItem(updateTargetId);
+    existingAttachmentTitles = existingRecord.existingAttachmentTitles;
+    const raw = existingRecord.raw;
+    const mergedTagIds = [...new Set([
+      ...(Array.isArray(raw['tags'])
+        ? (raw['tags'] as Array<{ id?: unknown }>).map((tag) => (typeof tag?.id === 'string' ? tag.id : '')).filter(Boolean)
+        : []),
+      ...tagIds,
+    ])];
+
+    await gateway.updateItem(updateTargetId, {
+      ...raw,
+      name: trimmedName,
+      description: draft.description.trim() || (typeof raw['description'] === 'string' ? raw['description'] : ''),
+      quantity,
+      parentId: targetLocationId,
+      locationId: null,
+      tagIds: mergedTagIds,
+      manufacturer: draft.manufacturer.trim() || (typeof raw['manufacturer'] === 'string' ? raw['manufacturer'] : ''),
+      modelNumber: draft.modelNumber.trim() || (typeof raw['modelNumber'] === 'string' ? raw['modelNumber'] : ''),
+      serialNumber: draft.serialNumber.trim() || (typeof raw['serialNumber'] === 'string' ? raw['serialNumber'] : ''),
+      purchasePrice: purchasePrice > 0 ? purchasePrice : (typeof raw['purchasePrice'] === 'number' ? raw['purchasePrice'] : 0),
+      purchaseFrom: draft.purchaseFrom.trim() || (typeof raw['purchaseFrom'] === 'string' ? raw['purchaseFrom'] : ''),
+      purchaseDate: draft.purchaseDate.trim() || raw['purchaseDate'],
+      warrantyExpires: draft.warrantyExpires.trim() || raw['warrantyExpires'],
+      warrantyDetails: draft.warrantyDetails.trim() || (typeof raw['warrantyDetails'] === 'string' ? raw['warrantyDetails'] : ''),
+      lifetimeWarranty: draft.lifetimeWarranty || raw['lifetimeWarranty'] === true,
+      insured: draft.insured || raw['insured'] === true,
+      notes: draft.notes.trim() || (typeof raw['notes'] === 'string' ? raw['notes'] : ''),
+      soldPrice: typeof raw['soldPrice'] === 'number' ? raw['soldPrice'] : 0,
+    });
+    savedItemId = updateTargetId;
+    action = 'updated-existing';
+  } else {
+    const created = await gateway.createItem({
+      name: trimmedName,
+      description: draft.description.trim(),
+      parentId: targetLocationId,
+      quantity,
+      manufacturer: draft.manufacturer.trim() || null,
+      modelNumber: draft.modelNumber.trim() || null,
+      tagIds,
+    });
+    savedItemId = created.id;
+    action = 'created';
+
+    const needsExtendedUpdate = Boolean(
+      purchasePrice > 0
+      || draft.purchaseDate.trim()
+      || draft.purchaseFrom.trim()
+      || draft.warrantyExpires.trim()
+      || draft.warrantyDetails.trim()
+      || draft.lifetimeWarranty
+      || draft.serialNumber.trim()
+      || draft.insured
+      || draft.notes.trim(),
+    );
+
+    if (needsExtendedUpdate) {
+      await gateway.updateItem(created.id, {
+        ...created.raw,
+        name: trimmedName,
+        description: draft.description.trim(),
+        quantity,
+        parentId: targetLocationId,
+        locationId: null,
+        tagIds,
+        manufacturer: draft.manufacturer.trim(),
+        modelNumber: draft.modelNumber.trim(),
+        serialNumber: draft.serialNumber.trim(),
+        purchasePrice,
+        purchaseFrom: draft.purchaseFrom.trim(),
+        purchaseDate: draft.purchaseDate.trim() || created.raw['purchaseDate'],
+        warrantyExpires: draft.warrantyExpires.trim() || created.raw['warrantyExpires'],
+        warrantyDetails: draft.warrantyDetails.trim(),
+        lifetimeWarranty: draft.lifetimeWarranty,
+        insured: draft.insured,
+        notes: draft.notes.trim(),
+        soldPrice: typeof created.raw['soldPrice'] === 'number' ? created.raw['soldPrice'] : 0,
+      });
+    }
+  }
+
+  const seenTitles = new Set(existingAttachmentTitles.map(normalizeAttachmentTitle));
+  const seenFingerprints = new Set<string>();
+  let uploadedAttachmentCount = 0;
+  let skippedDuplicateAttachmentCount = 0;
+
+  for (const attachment of draft.attachments) {
+    if (!attachment.includeOnSave) {
+      continue;
+    }
+    const normalizedTitle = normalizeAttachmentTitle(attachment.filename);
+    if (seenFingerprints.has(attachment.contentFingerprint) || seenTitles.has(normalizedTitle)) {
+      skippedDuplicateAttachmentCount += 1;
+      continue;
+    }
+    await gateway.addAttachment(savedItemId, attachment);
+    seenFingerprints.add(attachment.contentFingerprint);
+    seenTitles.add(normalizedTitle);
+    uploadedAttachmentCount += 1;
+  }
+
+  return {
+    status: 'saved',
+    action,
+    itemId: savedItemId,
+    locationId: targetLocationId,
+    locationCreated,
+    locationDeduplicated,
+    uploadedAttachmentCount,
+    skippedDuplicateAttachmentCount,
+  };
 }

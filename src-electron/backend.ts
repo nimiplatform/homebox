@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const NIMI_READY_PREFIX = '__NIMI_HOMEBOX_READY__=';
@@ -97,19 +97,49 @@ export function buildHomeboxBackendEnv(options: HomeboxBackendEnvOptions): Recor
   };
 }
 
-async function ensurePersistentApiKeyPepper(dataDir: string): Promise<string> {
-  const pepperPath = path.join(dataDir, 'api-key.pepper');
-  try {
-    const existing = (await readFile(pepperPath, 'utf8')).trim();
-    if (/^[0-9a-f]{64,}$/iu.test(existing)) {
-      return existing;
+const pepperWriteQueues = new Map<string, Promise<unknown>>();
+
+function canonicalDataDirKey(dataDir: string): string {
+  const resolved = path.resolve(dataDir);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function enqueuePerPath<T>(canonicalKey: string, task: () => Promise<T>): Promise<T> {
+  const previous = pepperWriteQueues.get(canonicalKey) ?? Promise.resolve();
+  const next = previous.then(task, task);
+  const tracked = next.finally(() => {
+    if (pepperWriteQueues.get(canonicalKey) === tracked) {
+      pepperWriteQueues.delete(canonicalKey);
     }
-  } catch {
-    // Generate a new per-profile API key pepper below.
-  }
-  const generated = randomBytes(48).toString('hex');
-  await writeFile(pepperPath, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
-  return generated;
+  });
+  pepperWriteQueues.set(canonicalKey, tracked);
+  return next;
+}
+
+async function ensurePersistentApiKeyPepper(dataDir: string): Promise<string> {
+  const canonicalKey = canonicalDataDirKey(dataDir);
+  const pepperPath = path.join(path.resolve(dataDir), 'api-key.pepper');
+
+  return enqueuePerPath(canonicalKey, async () => {
+    try {
+      const existing = (await readFile(pepperPath, 'utf8')).trim();
+      if (/^[0-9a-f]{64,}$/iu.test(existing)) {
+        return existing;
+      }
+    } catch {
+      // Generate a new per-profile API key pepper below.
+    }
+    const generated = randomBytes(48).toString('hex');
+    const tempPath = `${pepperPath}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tempPath, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+      await rename(tempPath, pepperPath);
+      return generated;
+    } catch (error) {
+      await rm(tempPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  });
 }
 
 export class HomeboxBackend {
@@ -171,20 +201,36 @@ export class HomeboxBackend {
 
     return new Promise<number>((resolve, reject) => {
       let settled = false;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        this.lifetime.signal.removeEventListener('abort', onAbort);
+      };
       const fail = (error: Error) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timeout);
+        cleanup();
         reject(error);
         this.stop();
+      };
+      const onAbort = () => {
+        fail(new Error('Homebox companion backend stopped before becoming ready.'));
       };
 
       const timeout = setTimeout(() => {
         fail(new Error('Homebox companion backend startup timed out after 30s.'));
       }, 30_000);
 
+      this.lifetime.signal.addEventListener('abort', onAbort, { once: true });
+      if (this.lifetime.signal.aborted) {
+        onAbort();
+        return;
+      }
+
       child.once('error', fail);
       child.once('exit', (code, signal) => {
+        if (this.child === child) {
+          this.child = undefined;
+        }
         fail(new Error(`Homebox companion backend exited unexpectedly (${signal || `code ${String(code)}`}).`));
       });
 
@@ -199,7 +245,7 @@ export class HomeboxBackend {
           const port = parseReadyPortLine(line);
           if (port !== null) {
             settled = true;
-            clearTimeout(timeout);
+            cleanup();
             resolve(port);
             return;
           }

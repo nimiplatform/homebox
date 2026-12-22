@@ -84,7 +84,11 @@ try {
   await verifyNodeSyntax(mainBundlePath);
 
   const rendererDist = path.join(appRoot, 'dist', 'renderer');
-  await realpath(path.join(rendererDist, 'index.html'));
+  const rendererIndexPath = await realpath(path.join(rendererDist, 'index.html'));
+  const rendererIndexHtml = await readFile(rendererIndexPath, 'utf8');
+  if (/["']?shellVersion["']?\s*:\s*["']dev["']/u.test(rendererIndexHtml)) {
+    throw new Error('Production renderer index.html must not contain shellVersion: "dev".');
+  }
   await realpath(path.join(appRoot, 'dist-electron', 'preload.cjs'));
   const preloadCheck = await build({
     entryPoints: [path.join(appRoot, 'src-electron/preload.cts')],

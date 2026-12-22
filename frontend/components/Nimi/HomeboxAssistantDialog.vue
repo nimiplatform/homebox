@@ -361,6 +361,115 @@
               </div>
             </div>
 
+            <!-- Staged attachments for review before saving -->
+            <div v-if="stagedAttachments.length > 0" class="flex flex-col gap-2 rounded-md border bg-muted/20 p-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold">Review Attachments ({{ stagedAttachments.length }})</span>
+                <span class="text-xs text-muted-foreground">Uploaded only after you save</span>
+              </div>
+              <div
+                v-for="att in stagedAttachments"
+                :key="att.id"
+                class="flex flex-wrap items-center justify-between gap-2 rounded border bg-background px-2.5 py-1.5 text-xs"
+              >
+                <label class="inline-flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    class="size-4 rounded border-input"
+                    :checked="att.includeOnSave"
+                    :disabled="saving"
+                    @change="toggleStagedAttachment(att.id)"
+                  />
+                  <span class="font-medium">{{ att.filename }}</span>
+                  <span class="text-muted-foreground">({{ formatAttachmentSize(att.sizeBytes) }})</span>
+                </label>
+                <div class="flex items-center gap-2">
+                  <select
+                    :aria-label="`Attachment type for ${att.filename}`"
+                    :value="att.attachmentType"
+                    :disabled="saving || !att.includeOnSave"
+                    class="h-7 rounded border border-input bg-background px-2 text-xs"
+                    @change="updateStagedAttachmentType(att.id, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="receipt">Receipt</option>
+                    <option value="photo">Photo</option>
+                    <option value="warranty">Warranty</option>
+                    <option value="manual">Manual</option>
+                    <option value="attachment">Attachment</option>
+                  </select>
+                  <button
+                    type="button"
+                    class="text-xs text-destructive underline disabled:opacity-50"
+                    :disabled="saving"
+                    @click="removeStagedAttachment(att.id)"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Potential duplicate warning & explicit resolution -->
+            <div
+              v-if="duplicateMatches.length > 0"
+              role="status"
+              data-testid="nimi-homebox-duplicate-warning"
+              class="flex flex-col gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-xs"
+            >
+              <div class="font-semibold">
+                Potential duplicate found in inventory ({{ duplicateMatches.length }})
+              </div>
+              <ul class="list-disc space-y-0.5 pl-4">
+                <li v-for="match in duplicateMatches" :key="match.itemId">
+                  <span class="font-medium">{{ match.itemName }}</span>
+                  <span v-if="match.locationName"> in {{ match.locationName }}</span>
+                  <span v-if="match.modelNumber"> · Model {{ match.modelNumber }}</span>
+                  <span v-if="match.serialNumber"> · S/N {{ match.serialNumber }}</span>
+                  <span> ({{ formatDuplicateReason(match.matchReason) }})</span>
+                </li>
+              </ul>
+              <div class="flex flex-wrap gap-3 pt-1">
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    v-model="duplicateResolution"
+                    type="radio"
+                    name="nimi-duplicate-resolution"
+                    value="update-existing"
+                    :disabled="saving"
+                  />
+                  <span>Update existing item (deduplicate)</span>
+                </label>
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    v-model="duplicateResolution"
+                    type="radio"
+                    name="nimi-duplicate-resolution"
+                    value="create-new"
+                    :disabled="saving"
+                  />
+                  <span>Create separate new item</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Explicit OCR review confirmation boundary -->
+            <label
+              v-if="requiresOcrConfirmation"
+              class="inline-flex cursor-pointer items-start gap-2 rounded-md border border-primary/40 bg-primary/5 p-2.5 text-xs"
+            >
+              <input
+                v-model="ocrConfirmedByUser"
+                type="checkbox"
+                data-testid="nimi-ocr-confirm-checkbox"
+                class="mt-0.5 size-4 rounded border-input"
+                :disabled="saving"
+              />
+              <span>
+                I have reviewed the OCR-extracted model number, location, and attachment(s) and confirm saving to
+                inventory.
+              </span>
+            </label>
+
             <div class="flex justify-end pt-1">
               <Button
                 type="button"
@@ -368,7 +477,13 @@
                 :disabled="!canApplyDraft"
                 @click="applyDraftToInventory"
               >
-                {{ saving ? "Saving..." : "Save to Inventory" }}
+                {{
+                  saving
+                    ? "Saving..."
+                    : duplicateMatches.length > 0 && duplicateResolution === "update-existing"
+                      ? "Update Existing Item"
+                      : "Save to Inventory"
+                }}
               </Button>
             </div>
           </div>
@@ -388,6 +503,7 @@
 
 <script setup lang="ts">
   import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+  import { getNimiShell, waitForNimiShell } from "@nimiplatform/app-shell";
   import MdiAutoFix from "~icons/mdi/auto-fix";
   import MdiCameraOutline from "~icons/mdi/camera-outline";
   import MdiClose from "~icons/mdi/close";
@@ -401,13 +517,24 @@
   import { useEntityTypeStore } from "~~/stores/entityTypes";
   import { emitLocalServerEvent, ServerEvent } from "~/composables/use-server-events";
   import type { EntityUpdate } from "~~/lib/api/types/data-contracts";
+  import type { AttachmentTypes } from "~~/lib/api/types/non-generated";
   import {
+    commitReviewedInventoryDraft,
+    findDuplicateInventoryItems,
+    parseItemDraftFromOutput,
     runHomeboxCatalogerStream,
     runReceiptOrLabelOcr,
+    stageDraftAttachment,
+    type DuplicateMatchReason,
+    type DuplicateResolutionChoice,
     type HomeboxAssistantMode,
     type InventoryContextSnapshot,
     type InventoryItemContext,
+    type ParsedHomeboxItemDraft,
+    type StagedAttachmentType,
+    type StagedDraftAttachment,
   } from "~~/nimi/cataloger";
+  import { createNimiShellLifecycleController } from "~~/nimi/shell-lifecycle";
 
   const CREATE_LOCATION_CHOICE = "__create_new__";
 
@@ -455,8 +582,32 @@
   const editableDraft = ref<EditableItemDraftState | null>(null);
   const selectedLocationChoice = ref("");
   const receiptInputRef = ref<HTMLInputElement | null>(null);
+  const stagedAttachments = ref<StagedDraftAttachment[]>([]);
+  const requiresOcrConfirmation = ref(false);
+  const ocrConfirmedByUser = ref(false);
+  const existingInventoryItems = ref<InventoryItemContext[]>([]);
+  const duplicateResolution = ref<DuplicateResolutionChoice>("update-existing");
 
   let activeAbortController: AbortController | null = null;
+  let detachShellLifecycle: (() => void) | null = null;
+  let unmounted = false;
+
+  const shellLifecycle = createNimiShellLifecycleController({
+    onCancelInFlight: () => {
+      cancelActiveRequest();
+    },
+    onClearPrivateState: () => {
+      // Clear Nimi-account-scoped transient AI outputs on signed-out / revoked while
+      // leaving Homebox's local SQLite inventory completely untouched.
+      cancelActiveRequest();
+      outputText.value = "";
+      errorMessage.value = "";
+      editableDraft.value = null;
+      stagedAttachments.value = [];
+      requiresOcrConfirmation.value = false;
+      ocrConfirmedByUser.value = false;
+    },
+  });
 
   const catalogExamples = [
     "Sony WH-1000XM5 headphones bought 2026-03-10 for $349 at Best Buy, 2-year warranty, stored in Study Desk Drawer",
@@ -473,12 +624,38 @@
   const availableLocations = computed(() => locationStore.allLocations);
   const availableTags = computed(() => tagStore.tags);
 
+  const resolvedSelectedLocationName = computed(() => {
+    const draft = editableDraft.value;
+    if (!draft) return "";
+    if (selectedLocationChoice.value === CREATE_LOCATION_CHOICE) {
+      return draft.suggestedNewLocationName.trim();
+    }
+    return availableLocations.value.find(loc => loc.id === selectedLocationChoice.value)?.name ?? "";
+  });
+
+  const duplicateMatches = computed(() => {
+    const draft = editableDraft.value;
+    if (!draft) return [];
+    return findDuplicateInventoryItems(
+      {
+        name: draft.name,
+        locationName: resolvedSelectedLocationName.value,
+        modelNumber: draft.modelNumber,
+        serialNumber: draft.serialNumber,
+      },
+      existingInventoryItems.value
+    );
+  });
+
   const canApplyDraft = computed(() => {
     const draft = editableDraft.value;
     if (!draft || saving.value) return false;
     if (!draft.name.trim()) return false;
     if (!selectedLocationChoice.value) return false;
     if (selectedLocationChoice.value === CREATE_LOCATION_CHOICE && !draft.suggestedNewLocationName.trim()) {
+      return false;
+    }
+    if (requiresOcrConfirmation.value && !ocrConfirmedByUser.value) {
       return false;
     }
     return true;
@@ -508,6 +685,66 @@
     ]);
   }
 
+  async function fetchExistingInventoryItems(maxDetailed = 40): Promise<{
+    totalItems: number;
+    totalValue: number;
+    items: InventoryItemContext[];
+  }> {
+    let totalItems = 0;
+    let totalValue = 0;
+    const items: InventoryItemContext[] = [];
+    try {
+      const [statsRes, listRes] = await Promise.all([
+        api.stats.group().catch(() => null),
+        api.items.getAll({ page: 1, pageSize: 40, orderBy: "updatedAt", orderDirection: "desc" }).catch(() => null),
+      ]);
+
+      if (statsRes && !statsRes.error && statsRes.data) {
+        totalItems = statsRes.data.totalItems ?? 0;
+        totalValue = statsRes.data.totalItemPrice ?? 0;
+      }
+
+      const summaries = listRes && !listRes.error ? (listRes.data?.items ?? []) : [];
+      if (totalItems === 0) {
+        totalItems = listRes?.data?.total ?? summaries.length;
+      }
+      if (totalValue === 0) {
+        totalValue = listRes?.data?.totalPrice ?? 0;
+      }
+
+      const detailedItems = await Promise.all(
+        summaries.slice(0, maxDetailed).map(async summary => {
+          const detailRes = await api.items.get(summary.id).catch(() => null);
+          const detail = detailRes && !detailRes.error ? detailRes.data : null;
+          const warrantyRaw = detail?.warrantyExpires ? String(detail.warrantyExpires) : "";
+          const purchaseRaw = detail?.purchaseDate ? String(detail.purchaseDate) : "";
+          return {
+            id: summary.id,
+            name: summary.name,
+            locationName: detail?.location?.name || summary.location?.name || summary.parent?.name || "",
+            quantity: summary.quantity ?? 1,
+            purchasePrice: detail?.purchasePrice ?? summary.purchasePrice ?? 0,
+            insured: detail?.insured ?? summary.insured ?? false,
+            tags: (summary.tags ?? []).map(t => t.name),
+            serialNumber: detail?.serialNumber || "",
+            modelNumber: detail?.modelNumber || "",
+            manufacturer: detail?.manufacturer || "",
+            purchaseDate: purchaseRaw && !purchaseRaw.startsWith("0001-01-01") ? purchaseRaw.slice(0, 10) : "",
+            purchaseFrom: detail?.purchaseFrom || "",
+            warrantyExpires: warrantyRaw && !warrantyRaw.startsWith("0001-01-01") ? warrantyRaw.slice(0, 10) : "",
+            lifetimeWarranty: detail?.lifetimeWarranty ?? false,
+          } satisfies InventoryItemContext;
+        })
+      );
+      items.push(...detailedItems);
+      existingInventoryItems.value = detailedItems;
+    } catch {
+      // Keep snapshot grounded with available locations & tags even if item fetch fails.
+    }
+
+    return { totalItems, totalValue, items };
+  }
+
   async function buildInventoryContextSnapshot(): Promise<InventoryContextSnapshot> {
     await ensureMetadataLoaded();
 
@@ -523,59 +760,7 @@
       name: tag.name,
     }));
 
-    let totalItems = 0;
-    let totalValue = 0;
-    const items: InventoryItemContext[] = [];
-
-    if (mode.value === "audit") {
-      try {
-        const [statsRes, listRes] = await Promise.all([
-          api.stats.group().catch(() => null),
-          api.items.getAll({ page: 1, pageSize: 40, orderBy: "updatedAt", orderDirection: "desc" }).catch(() => null),
-        ]);
-
-        if (statsRes && !statsRes.error && statsRes.data) {
-          totalItems = statsRes.data.totalItems ?? 0;
-          totalValue = statsRes.data.totalItemPrice ?? 0;
-        }
-
-        const summaries = listRes && !listRes.error ? (listRes.data?.items ?? []) : [];
-        if (totalItems === 0) {
-          totalItems = listRes?.data?.total ?? summaries.length;
-        }
-        if (totalValue === 0) {
-          totalValue = listRes?.data?.totalPrice ?? 0;
-        }
-
-        const detailedItems = await Promise.all(
-          summaries.slice(0, 20).map(async summary => {
-            const detailRes = await api.items.get(summary.id).catch(() => null);
-            const detail = detailRes && !detailRes.error ? detailRes.data : null;
-            const warrantyRaw = detail?.warrantyExpires ? String(detail.warrantyExpires) : "";
-            const purchaseRaw = detail?.purchaseDate ? String(detail.purchaseDate) : "";
-            return {
-              id: summary.id,
-              name: summary.name,
-              locationName: detail?.location?.name || summary.location?.name || summary.parent?.name || "",
-              quantity: summary.quantity ?? 1,
-              purchasePrice: detail?.purchasePrice ?? summary.purchasePrice ?? 0,
-              insured: detail?.insured ?? summary.insured ?? false,
-              tags: (summary.tags ?? []).map(t => t.name),
-              serialNumber: detail?.serialNumber || "",
-              modelNumber: detail?.modelNumber || "",
-              manufacturer: detail?.manufacturer || "",
-              purchaseDate: purchaseRaw && !purchaseRaw.startsWith("0001-01-01") ? purchaseRaw.slice(0, 10) : "",
-              purchaseFrom: detail?.purchaseFrom || "",
-              warrantyExpires: warrantyRaw && !warrantyRaw.startsWith("0001-01-01") ? warrantyRaw.slice(0, 10) : "",
-              lifetimeWarranty: detail?.lifetimeWarranty ?? false,
-            } satisfies InventoryItemContext;
-          })
-        );
-        items.push(...detailedItems);
-      } catch {
-        // Keep snapshot grounded with available locations & tags even if item fetch fails.
-      }
-    }
+    const { totalItems, totalValue, items } = await fetchExistingInventoryItems(mode.value === "audit" ? 20 : 40);
 
     return {
       currencyCode: currencyCode.value,
@@ -586,6 +771,73 @@
       tags,
       items,
     };
+  }
+
+  function applyParsedDraftToForm(draft: ParsedHomeboxItemDraft, fromOcr: boolean) {
+    editableDraft.value = {
+      name: draft.name,
+      description: draft.description,
+      quantity: Math.max(1, draft.quantity || 1),
+      suggestedNewLocationName: draft.createNewLocation ? draft.locationName : "",
+      manufacturer: draft.manufacturer,
+      modelNumber: draft.modelNumber,
+      serialNumber: draft.serialNumber,
+      purchasePriceText: draft.purchasePrice !== null ? String(draft.purchasePrice) : "",
+      purchaseDate: draft.purchaseDate,
+      purchaseFrom: draft.purchaseFrom,
+      warrantyExpires: draft.warrantyExpires,
+      warrantyDetails: draft.warrantyDetails,
+      lifetimeWarranty: draft.lifetimeWarranty,
+      insured: draft.insured,
+      notes: draft.notes,
+      tagIds: [...draft.tagIds],
+    };
+
+    if (draft.createNewLocation && draft.locationName) {
+      selectedLocationChoice.value = CREATE_LOCATION_CHOICE;
+    } else if (draft.locationId) {
+      selectedLocationChoice.value = draft.locationId;
+    } else {
+      selectedLocationChoice.value = availableLocations.value[0]?.id ?? "";
+    }
+
+    if (fromOcr || stagedAttachments.value.length > 0) {
+      requiresOcrConfirmation.value = true;
+      ocrConfirmedByUser.value = false;
+    }
+    duplicateResolution.value = "update-existing";
+  }
+
+  function toggleStagedAttachment(id: string) {
+    stagedAttachments.value = stagedAttachments.value.map(att =>
+      att.id === id ? { ...att, includeOnSave: !att.includeOnSave } : att
+    );
+  }
+
+  function updateStagedAttachmentType(id: string, rawType: string) {
+    const allowed: readonly StagedAttachmentType[] = ["receipt", "photo", "warranty", "manual", "attachment"];
+    const nextType = allowed.includes(rawType as StagedAttachmentType)
+      ? (rawType as StagedAttachmentType)
+      : "receipt";
+    stagedAttachments.value = stagedAttachments.value.map(att =>
+      att.id === id ? { ...att, attachmentType: nextType } : att
+    );
+  }
+
+  function removeStagedAttachment(id: string) {
+    stagedAttachments.value = stagedAttachments.value.filter(att => att.id !== id);
+  }
+
+  function formatAttachmentSize(sizeBytes: number): string {
+    if (sizeBytes < 1024) return `${sizeBytes} B`;
+    if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
+    return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatDuplicateReason(reason: DuplicateMatchReason): string {
+    if (reason === "serial-number") return "matching serial number";
+    if (reason === "model-number") return "matching model number";
+    return "matching name and location";
   }
 
   function toggleDraftTag(tagId: string) {
@@ -678,32 +930,7 @@
 
       outputText.value = result.text;
       if (mode.value === "catalog" && result.draft) {
-        editableDraft.value = {
-          name: result.draft.name,
-          description: result.draft.description,
-          quantity: Math.max(1, result.draft.quantity || 1),
-          suggestedNewLocationName: result.draft.createNewLocation ? result.draft.locationName : "",
-          manufacturer: result.draft.manufacturer,
-          modelNumber: result.draft.modelNumber,
-          serialNumber: result.draft.serialNumber,
-          purchasePriceText: result.draft.purchasePrice !== null ? String(result.draft.purchasePrice) : "",
-          purchaseDate: result.draft.purchaseDate,
-          purchaseFrom: result.draft.purchaseFrom,
-          warrantyExpires: result.draft.warrantyExpires,
-          warrantyDetails: result.draft.warrantyDetails,
-          lifetimeWarranty: result.draft.lifetimeWarranty,
-          insured: result.draft.insured,
-          notes: result.draft.notes,
-          tagIds: [...result.draft.tagIds],
-        };
-
-        if (result.draft.createNewLocation && result.draft.locationName) {
-          selectedLocationChoice.value = CREATE_LOCATION_CHOICE;
-        } else if (result.draft.locationId) {
-          selectedLocationChoice.value = result.draft.locationId;
-        } else {
-          selectedLocationChoice.value = availableLocations.value[0]?.id ?? "";
-        }
+        applyParsedDraftToForm(result.draft, requiresOcrConfirmation.value);
       }
     } finally {
       if (activeAbortController === controller) {
@@ -751,8 +978,31 @@
         return;
       }
 
+      // Stage receipt/label file locally for explicit user review before saving — never auto-commit.
+      const stagedResult = stageDraftAttachment(stagedAttachments.value, {
+        filename: file.name || "receipt-scan.png",
+        mimeType,
+        bytes,
+        file,
+        attachmentType: "receipt",
+        includeOnSave: true,
+      });
+      stagedAttachments.value = stagedResult.attachments;
+      requiresOcrConfirmation.value = true;
+      ocrConfirmedByUser.value = false;
+
       promptText.value = result.text;
-      toast.success("Receipt/label text extracted. Review and click Parse Item Draft.");
+      const snapshot = await buildInventoryContextSnapshot();
+      const ocrPreviewDraft = parseItemDraftFromOutput("", snapshot, result.text);
+      if (ocrPreviewDraft) {
+        applyParsedDraftToForm(ocrPreviewDraft, true);
+      }
+
+      toast.success(
+        stagedResult.deduplicated
+          ? "Receipt/label text extracted (identical image already staged). Review fields before saving."
+          : "Receipt/label text extracted. Review model number, location, and attachment before saving."
+      );
     } finally {
       if (activeAbortController === controller) {
         activeAbortController = null;
@@ -778,87 +1028,135 @@
         return;
       }
 
-      let targetLocationId = selectedLocationChoice.value;
-      if (targetLocationId === CREATE_LOCATION_CHOICE) {
-        if (!locationType?.id) {
-          errorMessage.value = "Default Homebox Location entity type is unavailable.";
-          return;
-        }
-        const createdLoc = await api.items.createLocation({
-          name: draft.suggestedNewLocationName.trim(),
-          description: "",
-          parentId: null,
-          entityTypeId: locationType.id,
-          quantity: 1,
-          tagIds: [],
-        });
-        if (createdLoc.error || !createdLoc.data?.id) {
-          errorMessage.value = "Unable to create new location in Homebox.";
-          return;
-        }
-        targetLocationId = createdLoc.data.id;
-      }
-
-      const createRes = await api.items.create({
-        name: draft.name.trim(),
-        description: draft.description.trim(),
-        parentId: targetLocationId,
-        entityTypeId: itemType.id,
-        quantity: Math.max(1, Number(draft.quantity) || 1),
-        manufacturer: draft.manufacturer.trim() || null,
-        modelNumber: draft.modelNumber.trim() || null,
-        tagIds: draft.tagIds,
-      });
-
-      if (createRes.error || !createRes.data?.id) {
-        errorMessage.value = "Unable to save item to Homebox inventory.";
-        return;
-      }
-
-      const created = createRes.data;
       const parsedPrice = Number.parseFloat(draft.purchasePriceText);
       const purchasePrice = Number.isFinite(parsedPrice) && parsedPrice > 0 ? Math.round(parsedPrice * 100) / 100 : 0;
 
-      const needsExtendedUpdate = Boolean(
-        purchasePrice > 0
-        || draft.purchaseDate.trim()
-        || draft.purchaseFrom.trim()
-        || draft.warrantyExpires.trim()
-        || draft.warrantyDetails.trim()
-        || draft.lifetimeWarranty
-        || draft.serialNumber.trim()
-        || draft.insured
-        || draft.notes.trim()
-      );
-
-      if (needsExtendedUpdate) {
-        const updatePayload: EntityUpdate = {
-          ...created,
-          name: draft.name.trim(),
-          description: draft.description.trim(),
+      const commitResult = await commitReviewedInventoryDraft(
+        {
+          name: draft.name,
+          description: draft.description,
           quantity: Math.max(1, Number(draft.quantity) || 1),
-          parentId: targetLocationId,
-          locationId: null,
-          entityTypeId: created.entityType?.id || itemType.id,
-          tagIds: draft.tagIds,
-          manufacturer: draft.manufacturer.trim(),
-          modelNumber: draft.modelNumber.trim(),
-          serialNumber: draft.serialNumber.trim(),
+          locationId: selectedLocationChoice.value === CREATE_LOCATION_CHOICE ? "" : selectedLocationChoice.value,
+          suggestedNewLocationName: draft.suggestedNewLocationName,
+          createNewLocation: selectedLocationChoice.value === CREATE_LOCATION_CHOICE,
+          manufacturer: draft.manufacturer,
+          modelNumber: draft.modelNumber,
+          serialNumber: draft.serialNumber,
           purchasePrice,
-          purchaseFrom: draft.purchaseFrom.trim(),
-          purchaseDate: draft.purchaseDate.trim() || created.purchaseDate,
-          warrantyExpires: draft.warrantyExpires.trim() || created.warrantyExpires,
-          warrantyDetails: draft.warrantyDetails.trim(),
+          purchaseDate: draft.purchaseDate,
+          purchaseFrom: draft.purchaseFrom,
+          warrantyExpires: draft.warrantyExpires,
+          warrantyDetails: draft.warrantyDetails,
           lifetimeWarranty: draft.lifetimeWarranty,
           insured: draft.insured,
-          notes: draft.notes.trim(),
-          soldPrice: created.soldPrice ?? 0,
-        };
-
-        const updateRes = await api.items.update(created.id, updatePayload);
-        if (updateRes.error) {
-          toast.warning(`Item "${draft.name.trim()}" created, but some warranty/purchase fields could not be updated.`);
+          notes: draft.notes,
+          tagIds: draft.tagIds,
+          attachments: stagedAttachments.value,
+          requiresOcrConfirmation: requiresOcrConfirmation.value,
+          ocrConfirmedByUser: ocrConfirmedByUser.value,
+          duplicateResolution: duplicateMatches.value.length > 0 ? duplicateResolution.value : undefined,
+          targetExistingItemId: duplicateMatches.value[0]?.itemId,
+        },
+        {
+          listLocations: async () => {
+            await locationStore.refreshTree().catch(() => undefined);
+            return locationStore.allLocations.map(loc => ({
+              id: loc.id,
+              name: loc.name,
+              description: loc.description || "",
+              itemCount: loc.itemCount ?? 0,
+            }));
+          },
+          listExistingItems: async () => {
+            const { items } = await fetchExistingInventoryItems(40);
+            return items;
+          },
+          createLocation: async name => {
+            if (!locationType?.id) {
+              throw new Error("Default Homebox Location entity type is unavailable.");
+            }
+            const createdLoc = await api.items.createLocation({
+              name,
+              description: "",
+              parentId: null,
+              entityTypeId: locationType.id,
+              quantity: 1,
+              tagIds: [],
+            });
+            if (createdLoc.error || !createdLoc.data?.id) {
+              throw new Error("Unable to create new location in Homebox.");
+            }
+            return { id: createdLoc.data.id, name: createdLoc.data.name };
+          },
+          createItem: async payload => {
+            const createRes = await api.items.create({
+              name: payload.name,
+              description: payload.description,
+              parentId: payload.parentId,
+              entityTypeId: itemType.id,
+              quantity: payload.quantity,
+              manufacturer: payload.manufacturer,
+              modelNumber: payload.modelNumber,
+              tagIds: [...payload.tagIds],
+            });
+            if (createRes.error || !createRes.data?.id) {
+              throw new Error("Unable to save item to Homebox inventory.");
+            }
+            return {
+              id: createRes.data.id,
+              raw: {
+                ...createRes.data,
+                entityTypeId: createRes.data.entityType?.id || itemType.id,
+              } as Record<string, unknown>,
+            };
+          },
+          getItem: async id => {
+            const detailRes = await api.items.get(id);
+            if (detailRes.error || !detailRes.data) {
+              throw new Error("Unable to load existing Homebox item for deduplication update.");
+            }
+            const existingAttachments = Array.isArray(detailRes.data.attachments) ? detailRes.data.attachments : [];
+            return {
+              id: detailRes.data.id,
+              raw: {
+                ...detailRes.data,
+                entityTypeId: detailRes.data.entityType?.id || itemType.id,
+              } as Record<string, unknown>,
+              existingAttachmentTitles: existingAttachments
+                .map(att => att.title)
+                .filter((title): title is string => typeof title === "string" && title.length > 0),
+            };
+          },
+          updateItem: async (id, payload) => {
+            const updateRes = await api.items.update(id, payload as unknown as EntityUpdate);
+            if (updateRes.error) {
+              toast.warning(`Item "${draft.name.trim()}" saved, but some warranty/purchase fields could not be updated.`);
+            }
+          },
+          addAttachment: async (itemId, attachment) => {
+            const blob =
+              attachment.file ??
+              (attachment.bytes
+                ? new Blob([new Uint8Array(attachment.bytes)], { type: attachment.mimeType })
+                : null);
+            if (!blob) return;
+            const uploadRes = await api.items.attachments.add(
+              itemId,
+              blob,
+              attachment.filename,
+              attachment.attachmentType as AttachmentTypes,
+              false
+            );
+            if (uploadRes.error) {
+              toast.warning(`Item saved, but attachment "${attachment.filename}" could not be uploaded.`);
+            }
+          },
         }
+      );
+
+      if (commitResult.status === "confirmation-required" || commitResult.status === "duplicate-resolution-required") {
+        errorMessage.value = commitResult.message;
+        return;
       }
 
       await Promise.all([
@@ -869,8 +1167,12 @@
       ]);
       emitLocalServerEvent(ServerEvent.EntityMutation);
 
-      toast.success(`Saved "${draft.name.trim()}" to Homebox inventory.`);
-      emit("applied", created.id);
+      const actionLabel = commitResult.action === "updated-existing" ? "Updated existing" : "Saved";
+      toast.success(`${actionLabel} "${draft.name.trim()}" in Homebox inventory.`);
+      stagedAttachments.value = [];
+      requiresOcrConfirmation.value = false;
+      ocrConfirmedByUser.value = false;
+      emit("applied", commitResult.itemId);
       closeDialog();
     } catch (error) {
       errorMessage.value = error instanceof Error ? error.message : "Unable to save item to Homebox inventory.";
@@ -881,10 +1183,25 @@
 
   onMounted(() => {
     window.addEventListener("keydown", onWindowKeydown);
+    const existingShell = getNimiShell();
+    if (existingShell) {
+      detachShellLifecycle = shellLifecycle.attachToShell(existingShell);
+    } else {
+      void waitForNimiShell({ timeoutMs: 10_000 })
+        .then(shell => {
+          if (!unmounted && !detachShellLifecycle) {
+            detachShellLifecycle = shellLifecycle.attachToShell(shell);
+          }
+        })
+        .catch(() => undefined);
+    }
   });
 
   onBeforeUnmount(() => {
+    unmounted = true;
     window.removeEventListener("keydown", onWindowKeydown);
+    detachShellLifecycle?.();
+    detachShellLifecycle = null;
     cancelActiveRequest();
   });
 </script>

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,26 @@ import {
   parseReadyPortLine,
   shouldProxyToBackend,
 } from '../../src-electron/backend.ts';
+import {
+  commitReviewedInventoryDraft,
+  stageDraftAttachment,
+  type InventoryCommitGateway,
+  type InventoryItemContext,
+  type InventoryLocationContext,
+} from '../../frontend/nimi/cataloger.ts';
+
+// Minimal valid 1x1 PNG bytes for real attachment upload verification.
+const MINIMAL_PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]);
 
 describe('Homebox Electron companion backend helpers', () => {
   it('builds isolated local-only SQLite env with ephemeral loopback port and telemetry/OIDC disabled', () => {
@@ -218,4 +238,397 @@ describe('Homebox Electron companion backend helpers', () => {
       rmSync(tempProfile, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('enforces OCR confirm-before-save, deduplicates item/location/attachment, and preserves item + location + label/tag correspondence across backend reopen', async () => {
+    const repoRoot = process.cwd();
+    const exeName = process.platform === 'win32' ? 'homebox.exe' : 'homebox';
+    const binaryPath = path.join(repoRoot, '.nimi', 'local', 'backend', exeName);
+    if (!existsSync(binaryPath)) {
+      throw new Error(`Expected compiled Go companion binary at ${binaryPath}`);
+    }
+
+    const tempProfile = mkdtempSync(path.join(os.tmpdir(), 'homebox-reopen-'));
+
+    async function createLiveGateway(
+      backend: HomeboxBackend,
+      authHeaders: Record<string, string>,
+      itemTypeId: string,
+      locationTypeId: string,
+    ): Promise<InventoryCommitGateway> {
+      return {
+        listLocations: async (): Promise<InventoryLocationContext[]> => {
+          const res = await backend.proxyRequest(
+            '/api/v1/entities',
+            '?isLocation=true&pageSize=100',
+            new Request('http://127.0.0.1:4429/api/v1/entities?isLocation=true&pageSize=100', { headers: authHeaders }),
+          );
+          expect(res.status).toBe(200);
+          const body = (await res.json()) as { items?: Array<{ id: string; name: string }> };
+          return (body.items ?? []).map((loc) => ({ id: loc.id, name: loc.name }));
+        },
+        listExistingItems: async (): Promise<InventoryItemContext[]> => {
+          const res = await backend.proxyRequest(
+            '/api/v1/entities',
+            '?pageSize=100',
+            new Request('http://127.0.0.1:4429/api/v1/entities?pageSize=100', { headers: authHeaders }),
+          );
+          expect(res.status).toBe(200);
+          const body = (await res.json()) as {
+            items?: Array<{ id: string; name: string; location?: { name?: string }; parent?: { name?: string }; tags?: Array<{ name: string }> }>;
+          };
+          const detailed: InventoryItemContext[] = [];
+          for (const summary of body.items ?? []) {
+            const detailRes = await backend.proxyRequest(
+              `/api/v1/entities/${summary.id}`,
+              '',
+              new Request(`http://127.0.0.1:4429/api/v1/entities/${summary.id}`, { headers: authHeaders }),
+            );
+            const detail = (await detailRes.json()) as {
+              id: string;
+              name: string;
+              quantity?: number;
+              purchasePrice?: number;
+              insured?: boolean;
+              modelNumber?: string;
+              serialNumber?: string;
+              manufacturer?: string;
+              location?: { name?: string };
+              parent?: { name?: string };
+              tags?: Array<{ name: string }>;
+            };
+            detailed.push({
+              id: detail.id,
+              name: detail.name,
+              locationName: detail.location?.name || detail.parent?.name || summary.location?.name || summary.parent?.name || '',
+              quantity: detail.quantity ?? 1,
+              purchasePrice: detail.purchasePrice ?? 0,
+              insured: detail.insured ?? false,
+              tags: (detail.tags ?? summary.tags ?? []).map((t) => t.name),
+              modelNumber: detail.modelNumber ?? '',
+              serialNumber: detail.serialNumber ?? '',
+              manufacturer: detail.manufacturer ?? '',
+            });
+          }
+          return detailed;
+        },
+        createLocation: async (name: string) => {
+          const res = await backend.proxyRequest(
+            '/api/v1/entities',
+            '',
+            new Request('http://127.0.0.1:4429/api/v1/entities', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                name,
+                description: '',
+                parentId: null,
+                entityTypeId: locationTypeId,
+                quantity: 1,
+                tagIds: [],
+              }),
+            }),
+          );
+          expect(res.status).toBe(201);
+          return (await res.json()) as { id: string; name: string };
+        },
+        createItem: async (payload) => {
+          const res = await backend.proxyRequest(
+            '/api/v1/entities',
+            '',
+            new Request('http://127.0.0.1:4429/api/v1/entities', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                ...payload,
+                entityTypeId: itemTypeId,
+              }),
+            }),
+          );
+          expect(res.status).toBe(201);
+          const raw = (await res.json()) as Record<string, unknown> & { id: string };
+          return { id: raw.id, raw: { ...raw, entityTypeId: itemTypeId } };
+        },
+        getItem: async (id: string) => {
+          const res = await backend.proxyRequest(
+            `/api/v1/entities/${id}`,
+            '',
+            new Request(`http://127.0.0.1:4429/api/v1/entities/${id}`, { headers: authHeaders }),
+          );
+          expect(res.status).toBe(200);
+          const raw = (await res.json()) as Record<string, unknown> & {
+            id: string;
+            attachments?: Array<{ title?: string }>;
+          };
+          return {
+            id: raw.id,
+            raw: { ...raw, entityTypeId: itemTypeId },
+            existingAttachmentTitles: (raw.attachments ?? [])
+              .map((att) => att.title)
+              .filter((t): t is string => typeof t === 'string' && t.length > 0),
+          };
+        },
+        updateItem: async (id: string, payload: Record<string, unknown>) => {
+          const res = await backend.proxyRequest(
+            `/api/v1/entities/${id}`,
+            '',
+            new Request(`http://127.0.0.1:4429/api/v1/entities/${id}`, {
+              method: 'PUT',
+              headers: authHeaders,
+              body: JSON.stringify(payload),
+            }),
+          );
+          expect(res.status).toBe(200);
+        },
+        addAttachment: async (itemId, attachment) => {
+          const formData = new FormData();
+          const bytes = attachment.bytes ?? MINIMAL_PNG_BYTES;
+          formData.append('file', new Blob([new Uint8Array(bytes)], { type: attachment.mimeType }), attachment.filename);
+          formData.append('type', attachment.attachmentType);
+          formData.append('name', attachment.filename);
+          formData.append('primary', 'false');
+          const res = await backend.proxyRequest(
+            `/api/v1/entities/${itemId}/attachments`,
+            '',
+            new Request(`http://127.0.0.1:4429/api/v1/entities/${itemId}/attachments`, {
+              method: 'POST',
+              headers: { authorization: authHeaders.authorization! },
+              body: formData,
+            }),
+          );
+          expect(res.status).toBe(201);
+        },
+      };
+    }
+
+    let firstBackend: HomeboxBackend | undefined = new HomeboxBackend(repoRoot, tempProfile, false);
+    let reopenedBackend: HomeboxBackend | undefined;
+    let savedItemId = '';
+    let savedLocationId = '';
+    let electronicsTagId = '';
+
+    try {
+      await firstBackend.waitForPort();
+
+      const sessionRes = await firstBackend.proxyRequest(
+        '/api/v1/nimi/local-session',
+        '',
+        new Request('http://127.0.0.1:4429/api/v1/nimi/local-session', { method: 'POST' }),
+      );
+      expect(sessionRes.status).toBe(200);
+      const sessionPayload = (await sessionRes.json()) as { token: string; attachmentToken: string };
+      const authHeaders = { authorization: sessionPayload.token, 'content-type': 'application/json' };
+
+      const typesRes = await firstBackend.proxyRequest(
+        '/api/v1/entity-types',
+        '',
+        new Request('http://127.0.0.1:4429/api/v1/entity-types', { headers: authHeaders }),
+      );
+      const entityTypes = (await typesRes.json()) as Array<{ id: string; isLocation: boolean }>;
+      const itemTypeId = entityTypes.find((t) => !t.isLocation)!.id;
+      const locationTypeId = entityTypes.find((t) => t.isLocation)!.id;
+
+      const tagsRes = await firstBackend.proxyRequest(
+        '/api/v1/tags',
+        '',
+        new Request('http://127.0.0.1:4429/api/v1/tags', { headers: authHeaders }),
+      );
+      const tags = (await tagsRes.json()) as Array<{ id: string; name: string }>;
+      electronicsTagId = tags.find((t) => t.name === 'Electronics')!.id;
+
+      const gateway = await createLiveGateway(firstBackend, authHeaders, itemTypeId, locationTypeId);
+      const stagedReceipt = stageDraftAttachment([], {
+        filename: 'receipt-bestbuy.png',
+        mimeType: 'image/png',
+        bytes: MINIMAL_PNG_BYTES,
+        attachmentType: 'receipt',
+        includeOnSave: true,
+      });
+
+      const baseDraft = {
+        name: 'Sony WH-1000XM5 Headphones',
+        description: 'OCR scanned headphones receipt',
+        quantity: 1,
+        locationId: '',
+        suggestedNewLocationName: 'Study Desk Drawer',
+        createNewLocation: true,
+        manufacturer: 'Sony',
+        modelNumber: 'WH-1000XM5',
+        serialNumber: 'SN-XM5-2026',
+        purchasePrice: 349,
+        purchaseDate: '2026-03-10',
+        purchaseFrom: 'Best Buy',
+        warrantyExpires: '2028-03-10',
+        warrantyDetails: '2-year warranty',
+        lifetimeWarranty: false,
+        insured: true,
+        notes: 'Reviewed OCR draft',
+        tagIds: [electronicsTagId],
+        attachments: stagedReceipt.attachments,
+        requiresOcrConfirmation: true,
+      };
+
+      // 1. Unconfirmed OCR draft MUST fail closed with zero SQLite writes.
+      const unconfirmed = await commitReviewedInventoryDraft(
+        { ...baseDraft, ocrConfirmedByUser: false },
+        gateway,
+      );
+      expect(unconfirmed.status).toBe('confirmation-required');
+      const statsBefore = (await (await firstBackend.proxyRequest(
+        '/api/v1/groups/statistics',
+        '',
+        new Request('http://127.0.0.1:4429/api/v1/groups/statistics', { headers: authHeaders }),
+      )).json()) as { totalItems: number };
+      expect(statsBefore.totalItems).toBe(0);
+
+      // 2. Confirmed OCR draft writes item + bound location + Electronics tag + receipt PNG attachment.
+      const confirmed = await commitReviewedInventoryDraft(
+        { ...baseDraft, ocrConfirmedByUser: true },
+        gateway,
+      );
+      expect(confirmed.status).toBe('saved');
+      if (confirmed.status !== 'saved') throw new Error('Expected saved result');
+      expect(confirmed.action).toBe('created');
+      expect(confirmed.locationCreated).toBe(true);
+      expect(confirmed.uploadedAttachmentCount).toBe(1);
+      savedItemId = confirmed.itemId;
+      savedLocationId = confirmed.locationId;
+
+      // 3. Re-submitting same OCR draft detects duplicate & deduplicates location + item + attachment.
+      const duplicatePrompt = await commitReviewedInventoryDraft(
+        { ...baseDraft, ocrConfirmedByUser: true },
+        gateway,
+      );
+      expect(duplicatePrompt.status).toBe('duplicate-resolution-required');
+
+      const deduplicated = await commitReviewedInventoryDraft(
+        { ...baseDraft, ocrConfirmedByUser: true, duplicateResolution: 'update-existing' },
+        gateway,
+      );
+      expect(deduplicated).toEqual({
+        status: 'saved',
+        action: 'updated-existing',
+        itemId: savedItemId,
+        locationId: savedLocationId,
+        locationCreated: false,
+        locationDeduplicated: true,
+        uploadedAttachmentCount: 0,
+        skippedDuplicateAttachmentCount: 1,
+      });
+
+      // 4. STOP the first backend completely and REOPEN a brand new Go backend on the same SQLite profile!
+      firstBackend.stop();
+      firstBackend = undefined;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+
+      reopenedBackend = new HomeboxBackend(repoRoot, tempProfile, false);
+      const reopenedPort = await reopenedBackend.waitForPort();
+      expect(reopenedPort).toBeGreaterThan(0);
+
+      const reopenSessionRes = await reopenedBackend.proxyRequest(
+        '/api/v1/nimi/local-session',
+        '',
+        new Request('http://127.0.0.1:4429/api/v1/nimi/local-session', { method: 'POST' }),
+      );
+      expect(reopenSessionRes.status).toBe(200);
+      const reopenSession = (await reopenSessionRes.json()) as { token: string; attachmentToken: string };
+      const reopenHeaders = { authorization: reopenSession.token, 'content-type': 'application/json' };
+
+      // 5. Find original item by TAG across reopen!
+      const byTagRes = await reopenedBackend.proxyRequest(
+        '/api/v1/entities',
+        `?tags=${encodeURIComponent(electronicsTagId)}`,
+        new Request(`http://127.0.0.1:4429/api/v1/entities?tags=${encodeURIComponent(electronicsTagId)}`, {
+          headers: reopenHeaders,
+        }),
+      );
+      expect(byTagRes.status).toBe(200);
+      const byTagBody = (await byTagRes.json()) as {
+        total: number;
+        items: Array<{ id: string; name: string; assetId: string; location?: { id: string; name: string }; tags?: Array<{ id: string; name: string }> }>;
+      };
+      expect(byTagBody.total).toBe(1);
+      expect(byTagBody.items).toHaveLength(1);
+      const foundItem = byTagBody.items[0]!;
+      expect(foundItem.id).toBe(savedItemId);
+      expect(foundItem.name).toBe('Sony WH-1000XM5 Headphones');
+      expect(foundItem.tags?.some((t) => t.id === electronicsTagId && t.name === 'Electronics')).toBe(true);
+
+      // 6. Verify bound location & full location path persist across reopen!
+      const pathRes = await reopenedBackend.proxyRequest(
+        `/api/v1/entities/${savedItemId}/path`,
+        '',
+        new Request(`http://127.0.0.1:4429/api/v1/entities/${savedItemId}/path`, { headers: reopenHeaders }),
+      );
+      expect(pathRes.status).toBe(200);
+      const fullPath = (await pathRes.json()) as Array<{ id: string; name: string; type: string }>;
+      expect(fullPath.some((entry) => entry.id === savedLocationId && entry.name === 'Study Desk Drawer')).toBe(true);
+
+      // 7. Verify detail fields, persisted single attachment, and attachment binary download across reopen!
+      const detailRes = await reopenedBackend.proxyRequest(
+        `/api/v1/entities/${savedItemId}`,
+        '',
+        new Request(`http://127.0.0.1:4429/api/v1/entities/${savedItemId}`, { headers: reopenHeaders }),
+      );
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as {
+        id: string;
+        assetId: string;
+        modelNumber: string;
+        serialNumber: string;
+        attachments: Array<{ id: string; title: string; type: string }>;
+      };
+      expect(detail.modelNumber).toBe('WH-1000XM5');
+      expect(detail.serialNumber).toBe('SN-XM5-2026');
+      expect(detail.attachments).toHaveLength(1);
+      expect(detail.attachments[0]?.title).toBe('receipt-bestbuy.png');
+      expect(detail.attachments[0]?.type).toBe('receipt');
+
+      const attDownloadRes = await reopenedBackend.proxyRequest(
+        `/api/v1/entities/${savedItemId}/attachments/${detail.attachments[0]!.id}`,
+        '',
+        new Request(
+          `http://127.0.0.1:4429/api/v1/entities/${savedItemId}/attachments/${detail.attachments[0]!.id}`,
+          { headers: { authorization: reopenSession.token } },
+        ),
+      );
+      expect(attDownloadRes.status).toBe(200);
+      const downloadedBytes = new Uint8Array(await attDownloadRes.arrayBuffer());
+      expect(downloadedBytes.byteLength).toBeGreaterThan(0);
+
+      // 8. Verify label / asset ID correspondence across reopen!
+      if (detail.assetId) {
+        const assetRes = await reopenedBackend.proxyRequest(
+          `/api/v1/assets/${encodeURIComponent(detail.assetId)}`,
+          '',
+          new Request(`http://127.0.0.1:4429/api/v1/assets/${encodeURIComponent(detail.assetId)}`, {
+            headers: reopenHeaders,
+          }),
+        );
+        expect(assetRes.status).toBe(200);
+        const assetLookup = (await assetRes.json()) as { items?: Array<{ id: string }> };
+        expect(assetLookup.items?.some((it) => it.id === savedItemId)).toBe(true);
+      }
+
+      const labelRes = await reopenedBackend.proxyRequest(
+        `/api/v1/labelmaker/entity/${savedItemId}`,
+        '',
+        new Request(`http://127.0.0.1:4429/api/v1/labelmaker/entity/${savedItemId}`, {
+          headers: reopenHeaders,
+        }),
+      );
+      expect(labelRes.status).toBe(200);
+      const labelBytes = new Uint8Array(await labelRes.arrayBuffer());
+      expect(labelBytes.byteLength).toBeGreaterThan(0);
+
+      // 9. Verify no orphaned .tmp pepper files remain in the profile directory.
+      const dataEntries = readdirSync(path.join(tempProfile, 'homebox-data'));
+      expect(dataEntries).toContain('api-key.pepper');
+      expect(dataEntries.some((entry) => entry.endsWith('.tmp'))).toBe(false);
+    } finally {
+      firstBackend?.stop();
+      reopenedBackend?.stop();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      rmSync(tempProfile, { recursive: true, force: true });
+    }
+  }, 45_000);
 });

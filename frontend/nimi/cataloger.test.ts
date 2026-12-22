@@ -6,10 +6,17 @@ import {
   addYearsToIsoDate,
   buildCatalogParseMessages,
   buildInventoryAuditMessages,
+  commitReviewedInventoryDraft,
+  extractManufacturerFromText,
+  extractModelNumberFromText,
+  extractSerialNumberFromText,
+  findDuplicateInventoryItems,
   formatDocumentOcrText,
   parseItemDraftFromOutput,
   runHomeboxCatalogerStream,
   runReceiptOrLabelOcr,
+  stageDraftAttachment,
+  type InventoryCommitGateway,
   type InventoryContextSnapshot,
 } from './cataloger.ts';
 import {
@@ -380,5 +387,309 @@ describe('Local Homebox household session provisioning', () => {
 
     clearStoredLocalSession();
     expect(storage.size).toBe(0);
+  });
+});
+
+describe('OCR confirmation boundary, attachment staging, and inventory deduplication', () => {
+  it('extracts model number, serial number, manufacturer, and Location: directly from OCR text', () => {
+    const ocrText = [
+      'SONY WH-1000XM5 Headphones',
+      'Manufacturer: Sony',
+      'Model No.: WH-1000XM5',
+      'S/N: SN-XM5-88412',
+      'Location: Study Desk Drawer',
+      'Purchase Date: 2026-03-10',
+      'TOTAL $349.00',
+      '2-year warranty',
+    ].join('\n');
+
+    expect(extractManufacturerFromText(ocrText)).toBe('Sony');
+    expect(extractModelNumberFromText(ocrText)).toBe('WH-1000XM5');
+    expect(extractSerialNumberFromText(ocrText)).toBe('SN-XM5-88412');
+
+    const draft = parseItemDraftFromOutput('', SAMPLE_INVENTORY, ocrText);
+    expect(draft).not.toBeNull();
+    expect(draft?.manufacturer).toBe('Sony');
+    expect(draft?.modelNumber).toBe('WH-1000XM5');
+    expect(draft?.serialNumber).toBe('SN-XM5-88412');
+    expect(draft?.locationName).toBe('Study Desk Drawer');
+    expect(draft?.createNewLocation).toBe(true);
+    expect(draft?.purchasePrice).toBe(349);
+    expect(draft?.warrantyExpires).toBe('2028-03-10');
+    expect(draft?.tagIds).toContain('tag-electronics');
+  });
+
+  it('blocks saving OCR-extracted drafts until explicit user confirmation (zero backend writes)', async () => {
+    const gateway: InventoryCommitGateway = {
+      listLocations: vi.fn().mockResolvedValue(SAMPLE_INVENTORY.locations),
+      listExistingItems: vi.fn().mockResolvedValue([]),
+      createLocation: vi.fn(),
+      createItem: vi.fn(),
+      getItem: vi.fn(),
+      updateItem: vi.fn(),
+      addAttachment: vi.fn(),
+    };
+
+    const receiptBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const staged = stageDraftAttachment([], {
+      filename: 'receipt-sony.png',
+      mimeType: 'image/png',
+      bytes: receiptBytes,
+      attachmentType: 'receipt',
+      includeOnSave: true,
+    });
+
+    const unconfirmed = await commitReviewedInventoryDraft(
+      {
+        name: 'Sony WH-1000XM5 Headphones',
+        description: 'Scanned receipt item',
+        quantity: 1,
+        locationId: '',
+        suggestedNewLocationName: 'Study Desk Drawer',
+        createNewLocation: true,
+        manufacturer: 'Sony',
+        modelNumber: 'WH-1000XM5',
+        serialNumber: 'SN-XM5-88412',
+        purchasePrice: 349,
+        purchaseDate: '2026-03-10',
+        purchaseFrom: 'Best Buy',
+        warrantyExpires: '2028-03-10',
+        warrantyDetails: '2-year warranty',
+        lifetimeWarranty: false,
+        insured: false,
+        notes: '',
+        tagIds: ['tag-electronics'],
+        attachments: staged.attachments,
+        requiresOcrConfirmation: true,
+        ocrConfirmedByUser: false,
+      },
+      gateway,
+    );
+
+    expect(unconfirmed.status).toBe('confirmation-required');
+    expect(gateway.listLocations).not.toHaveBeenCalled();
+    expect(gateway.createLocation).not.toHaveBeenCalled();
+    expect(gateway.createItem).not.toHaveBeenCalled();
+    expect(gateway.updateItem).not.toHaveBeenCalled();
+    expect(gateway.addAttachment).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates staged attachments and only uploads user-confirmed included attachments after confirmation', async () => {
+    const pngA = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
+    const pngB = new Uint8Array([137, 80, 78, 71, 9, 8, 7, 6]);
+
+    const first = stageDraftAttachment([], {
+      filename: 'receipt.png',
+      mimeType: 'image/png',
+      bytes: pngA,
+      attachmentType: 'receipt',
+      includeOnSave: true,
+    });
+    expect(first.deduplicated).toBe(false);
+    expect(first.attachments).toHaveLength(1);
+
+    // Re-scanning identical receipt bytes deduplicates cleanly
+    const dup = stageDraftAttachment(first.attachments, {
+      filename: 'receipt.png',
+      mimeType: 'image/png',
+      bytes: pngA,
+      attachmentType: 'receipt',
+      includeOnSave: true,
+    });
+    expect(dup.deduplicated).toBe(true);
+    expect(dup.attachments).toHaveLength(1);
+
+    // Adding a second distinct image, then unchecking includeOnSave
+    const second = stageDraftAttachment(dup.attachments, {
+      filename: 'serial-label.png',
+      mimeType: 'image/png',
+      bytes: pngB,
+      attachmentType: 'photo',
+      includeOnSave: false,
+    });
+    expect(second.deduplicated).toBe(false);
+    expect(second.attachments).toHaveLength(2);
+
+    const gateway: InventoryCommitGateway = {
+      listLocations: vi.fn().mockResolvedValue(SAMPLE_INVENTORY.locations),
+      listExistingItems: vi.fn().mockResolvedValue([]),
+      createLocation: vi.fn().mockResolvedValue({ id: 'loc-drawer', name: 'Study Desk Drawer' }),
+      createItem: vi.fn().mockResolvedValue({ id: 'item-new-1', raw: { id: 'item-new-1' } }),
+      getItem: vi.fn(),
+      updateItem: vi.fn().mockResolvedValue(undefined),
+      addAttachment: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const result = await commitReviewedInventoryDraft(
+      {
+        name: 'Sony WH-1000XM5 Headphones',
+        description: 'Reviewed after OCR',
+        quantity: 1,
+        locationId: '',
+        suggestedNewLocationName: 'Study Desk Drawer',
+        createNewLocation: true,
+        manufacturer: 'Sony',
+        modelNumber: 'WH-1000XM5',
+        serialNumber: 'SN-XM5-88412',
+        purchasePrice: 349,
+        purchaseDate: '2026-03-10',
+        purchaseFrom: 'Best Buy',
+        warrantyExpires: '2028-03-10',
+        warrantyDetails: '2-year warranty',
+        lifetimeWarranty: false,
+        insured: false,
+        notes: '',
+        tagIds: ['tag-electronics'],
+        attachments: second.attachments,
+        requiresOcrConfirmation: true,
+        ocrConfirmedByUser: true,
+      },
+      gateway,
+    );
+
+    expect(result).toEqual({
+      status: 'saved',
+      action: 'created',
+      itemId: 'item-new-1',
+      locationId: 'loc-drawer',
+      locationCreated: true,
+      locationDeduplicated: false,
+      uploadedAttachmentCount: 1,
+      skippedDuplicateAttachmentCount: 0,
+    });
+    expect(gateway.addAttachment).toHaveBeenCalledTimes(1);
+    expect(gateway.addAttachment).toHaveBeenCalledWith(
+      'item-new-1',
+      expect.objectContaining({ filename: 'receipt.png', attachmentType: 'receipt' }),
+    );
+  });
+
+  it('detects duplicates by serial number, model number, and name+location and deduplicates location/item/attachment on update-existing', async () => {
+    const bySerial = findDuplicateInventoryItems(
+      { name: 'Headphones', locationName: 'Living Room', serialNumber: 'SN-XM5-001' },
+      SAMPLE_INVENTORY.items,
+    );
+    expect(bySerial).toHaveLength(1);
+    expect(bySerial[0]?.itemId).toBe('item-1');
+    expect(bySerial[0]?.matchReason).toBe('serial-number');
+
+    const byModel = findDuplicateInventoryItems(
+      { name: 'Dyson V15', locationName: 'Garage', modelNumber: 'V15' },
+      SAMPLE_INVENTORY.items,
+    );
+    expect(byModel).toHaveLength(1);
+    expect(byModel[0]?.itemId).toBe('item-2');
+    expect(byModel[0]?.matchReason).toBe('model-number');
+
+    const byNameAndLoc = findDuplicateInventoryItems(
+      { name: 'Dyson V15 Detect', locationName: 'garage' },
+      SAMPLE_INVENTORY.items,
+    );
+    expect(byNameAndLoc).toHaveLength(1);
+    expect(byNameAndLoc[0]?.matchReason).toBe('name-and-location');
+
+    const staged = stageDraftAttachment([], {
+      filename: 'receipt-sony.png',
+      mimeType: 'image/png',
+      bytes: new Uint8Array([1, 2, 3, 4]),
+      attachmentType: 'receipt',
+      includeOnSave: true,
+    });
+
+    const gateway: InventoryCommitGateway = {
+      listLocations: vi.fn().mockResolvedValue(SAMPLE_INVENTORY.locations),
+      listExistingItems: vi.fn().mockResolvedValue(SAMPLE_INVENTORY.items),
+      createLocation: vi.fn(),
+      createItem: vi.fn(),
+      getItem: vi.fn().mockResolvedValue({
+        id: 'item-1',
+        raw: { id: 'item-1', name: 'Sony WH-1000XM5 Headphones', tags: [{ id: 'tag-electronics' }] },
+        existingAttachmentTitles: ['receipt-sony.png'],
+      }),
+      updateItem: vi.fn().mockResolvedValue(undefined),
+      addAttachment: vi.fn().mockResolvedValue(undefined),
+    };
+
+    // Without explicit duplicateResolution -> fail closed without writing!
+    const unresolved = await commitReviewedInventoryDraft(
+      {
+        name: 'Sony WH-1000XM5 Headphones',
+        description: 'Duplicate scan',
+        quantity: 1,
+        locationId: '',
+        suggestedNewLocationName: 'office',
+        createNewLocation: true,
+        manufacturer: 'Sony',
+        modelNumber: 'WH-1000XM5',
+        serialNumber: 'SN-XM5-001',
+        purchasePrice: 349,
+        purchaseDate: '2026-03-10',
+        purchaseFrom: 'Best Buy',
+        warrantyExpires: '2028-03-10',
+        warrantyDetails: '2-year warranty',
+        lifetimeWarranty: false,
+        insured: true,
+        notes: '',
+        tagIds: ['tag-important'],
+        attachments: staged.attachments,
+        requiresOcrConfirmation: true,
+        ocrConfirmedByUser: true,
+      },
+      gateway,
+    );
+    expect(unresolved.status).toBe('duplicate-resolution-required');
+    expect(gateway.createLocation).not.toHaveBeenCalled();
+    expect(gateway.createItem).not.toHaveBeenCalled();
+    expect(gateway.updateItem).not.toHaveBeenCalled();
+
+    // With duplicateResolution: 'update-existing' -> reuses existing 'Office' location, updates 'item-1', skips duplicate receipt!
+    const updated = await commitReviewedInventoryDraft(
+      {
+        name: 'Sony WH-1000XM5 Headphones',
+        description: 'Updated details',
+        quantity: 1,
+        locationId: '',
+        suggestedNewLocationName: 'office',
+        createNewLocation: true,
+        manufacturer: 'Sony',
+        modelNumber: 'WH-1000XM5',
+        serialNumber: 'SN-XM5-001',
+        purchasePrice: 349,
+        purchaseDate: '2026-03-10',
+        purchaseFrom: 'Best Buy',
+        warrantyExpires: '2028-03-10',
+        warrantyDetails: '2-year warranty',
+        lifetimeWarranty: false,
+        insured: true,
+        notes: '',
+        tagIds: ['tag-important'],
+        attachments: staged.attachments,
+        requiresOcrConfirmation: true,
+        ocrConfirmedByUser: true,
+        duplicateResolution: 'update-existing',
+      },
+      gateway,
+    );
+
+    expect(updated).toEqual({
+      status: 'saved',
+      action: 'updated-existing',
+      itemId: 'item-1',
+      locationId: 'loc-office',
+      locationCreated: false,
+      locationDeduplicated: true,
+      uploadedAttachmentCount: 0,
+      skippedDuplicateAttachmentCount: 1,
+    });
+    expect(gateway.createLocation).not.toHaveBeenCalled();
+    expect(gateway.createItem).not.toHaveBeenCalled();
+    expect(gateway.updateItem).toHaveBeenCalledWith(
+      'item-1',
+      expect.objectContaining({
+        parentId: 'loc-office',
+        tagIds: ['tag-electronics', 'tag-important'],
+      }),
+    );
+    expect(gateway.addAttachment).not.toHaveBeenCalled();
   });
 });
