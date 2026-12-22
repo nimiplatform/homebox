@@ -1,4 +1,5 @@
 {
   // https://v3.nuxtjs.org/concepts/typescript
-  "extends": "./node_modules/.cache/nuxt/tsconfig.json"
+  "extends": "./node_modules/.cache/nuxt/tsconfig.json",
+  "files": ["./node_modules/.cache/nuxt/nuxt.d.ts", "./node_modules/.cache/nuxt/nuxt.node.d.ts"]
 }
