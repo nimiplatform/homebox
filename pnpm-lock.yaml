@@ -51,7 +51,7 @@ importers:
         version: 20.3.1
       '@nimiplatform/app-tools':
         specifier: ^0.18.1
-        version: 0.18.1(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
+        version: 0.18.3(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
       '@nimiplatform/nimi-coding':
         specifier: ^0.7.1
         version: 0.7.1
@@ -238,7 +238,7 @@ importers:
         version: 6.0.8(@vue/compiler-dom@3.5.48)(eslint@9.39.5(jiti@1.21.7))(rollup@4.71.1)(typescript@5.9.2)(vue-i18n@11.5.2(vue@3.5.47(typescript@5.9.2)))(vue@3.5.47(typescript@5.9.2))
       '@nimiplatform/app-tools':
         specifier: ^0.18.1
-        version: 0.18.1(vite@7.3.8(@types/node@24.19.5)(jiti@1.21.7)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))
+        version: 0.18.3(vite@7.3.8(@types/node@24.19.5)(jiti@1.21.7)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))
       '@nuxt/eslint':
         specifier: ^1.17.0
         version: 1.17.0(@nuxt/schema@4.7.1)(@typescript-eslint/utils@8.76.0(eslint@9.39.5(jiti@1.21.7))(typescript@5.9.2))(@vue/compiler-sfc@3.5.48)(confbox@0.3.2)(crossws@0.4.17(srvx@1.0.10))(dotenv@17.4.2)(esbuild@0.28.2)(eslint@9.39.5(jiti@1.21.7))(giget@3.3.2)(jiti@1.21.7)(magic-string@1.5.1)(rolldown@1.5.1)(rollup@4.71.1)(srvx@1.0.10)(typescript@5.9.2)(unplugin@3.8.0(esbuild@0.28.2)(rolldown@1.5.1)(rollup@4.71.1)(vite@7.3.8(@types/node@24.19.5)(jiti@1.21.7)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1)))(vite@7.3.8(@types/node@24.19.5)(jiti@1.21.7)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))
@@ -1567,8 +1567,8 @@ packages:
       '@capacitor/core':
         optional: true
 
-  '@nimiplatform/app-tools@0.18.1':
-    resolution: {integrity: sha512-ctdrXAwywxnd8D0UO/Qc0XTEASCptx1egWXpUyYf3VH1KV1j/jN4KE/Y1JPZ9yrlfy8InGFfA4TTpKkr0KlW1w==}
+  '@nimiplatform/app-tools@0.18.3':
+    resolution: {integrity: sha512-uo+7SOsk202PUNh3dWjSyhhhDNpl3hTyC6OYE6m3oRnZtjF2rTIKfmcu5tf+ZFEBctb4sAjkF2//84azQ807zA==}
     engines: {node: '>=24.24.0 <25.0.0'}
     hasBin: true
     peerDependencies:
@@ -9405,7 +9405,7 @@ snapshots:
     transitivePeerDependencies:
       - '@grpc/grpc-js'
 
-  '@nimiplatform/app-tools@0.18.1(vite@7.3.8(@types/node@24.19.5)(jiti@1.21.7)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))':
+  '@nimiplatform/app-tools@0.18.3(vite@7.3.8(@types/node@24.19.5)(jiti@1.21.7)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@napi-rs/image': 1.16.1
       pngjs: 7.0.0
@@ -9415,7 +9415,7 @@ snapshots:
     optionalDependencies:
       vite: 7.3.8(@types/node@24.19.5)(jiti@1.21.7)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1)
 
-  '@nimiplatform/app-tools@0.18.1(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))':
+  '@nimiplatform/app-tools@0.18.3(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@napi-rs/image': 1.16.1
       pngjs: 7.0.0
