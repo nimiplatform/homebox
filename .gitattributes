@@ -6,3 +6,5 @@ backend/internal/data/ent/schema/* linguist-generated=false
 
 .github/workflows/*.lock.yml linguist-generated=true merge=ours
 LICENSE -text
+/AGENTS.md text eol=lf
+/.nimi/methodology/authority-authoring.yaml text eol=lf
