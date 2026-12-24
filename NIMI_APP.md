@@ -35,5 +35,5 @@ Homebox is a local-first home inventory, warranty, maintenance, and QR organizat
 ## Help & Source
 
 - Project repository: https://github.com/nimiplatform/homebox
-- Issue tracker: https://github.com/nimiplatform/homebox/issues
+- Issue tracker: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream project: https://github.com/sysadminsmedia/homebox

@@ -35,5 +35,5 @@ Homebox 是一款本地优先的家庭物品清单、保修、维护与二维码
 ## 帮助与开源仓库
 
 - 项目主页：https://github.com/nimiplatform/homebox
-- 问题反馈：https://github.com/nimiplatform/homebox/issues
+- 问题反馈：[Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - 上游项目：https://github.com/sysadminsmedia/homebox
