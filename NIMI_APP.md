@@ -1,39 +1,17 @@
 # Homebox
 
-Homebox is a local-first home inventory, warranty, maintenance, and QR organization system adapted for Nimi Desktop. It pairs Homebox's Vue/Nuxt inventory workspace with an embedded single-binary Go and SQLite backend running privately inside your Nimi profile.
+Choose a room and add an item you would like to find again. Give it a name, set the quantity and attach a photo. Try looking it up by name or browsing the room to open the record.
 
-## What You Can Do
+## Keep a record for repairs
 
-- **Organize household belongings locally**: Track items across nested rooms and containers, apply tags and custom fields, upload item photos and manuals, generate printable QR and barcode labels, and log maintenance history.
-- **Catalog items in plain language**: Click the **AI Home Cataloger** button in the top toolbar to enter a note such as `Sony WH-1000XM5 headphones bought 2026-03-10 for $349 at Best Buy, 2-year warranty, stored in Study Desk Drawer`, review the structured draft, adjust location, tags, purchase price, or warranty expiration, and save directly into your SQLite inventory.
-- **Run inventory and insurance summaries**: Switch the assistant to **Inventory Audit** to generate grounded summaries of insured value, upcoming warranty expirations, high-value items, and missing documentation across your real Homebox inventory.
-- **Optional receipt and serial label OCR**: Upload a photo of a receipt, invoice, or serial number sticker inside the assistant to extract text with a configured OCR model before cataloging the item.
-- **Export and back up anytime**: Export CSV inventories, Bills of Materials, and full collection backups directly from Homebox.
+Group items by room or container and add tags to find related belongings. Save a model number, purchase date, warranty expiration and manual with an item. You can log maintenance, print QR labels and export a copy of your inventory.
 
-## First Steps
+Homebox creates a single local household on this computer. You can enter items manually without configuring a server or an AI model. Inventory records, photos and attachments are stored locally. Keep exported files and backups in a safe place, especially when they include receipts or prices.
 
-1. Launch **Homebox** from Nimi Home. Your local household SQLite inventory, starter rooms (`Living Room`, `Kitchen`, `Office`, `Garage`, and more), and default tags are provisioned automatically with no external server or login wall.
-2. Browse your dashboard, add locations or items manually, or open the **AI Home Cataloger** from the top toolbar.
-3. The first time you run an AI action, Nimi will prompt you on demand to connect or choose a model for the **AI Home Cataloger & Warranty Assistant** (`cataloger`) slot.
+## Optional help with receipts and warranties
 
-## AI Model Slots
+Open **AI Home Cataloger** and choose a text model in Nimi Center. Describe an item to prepare a draft or select **Inventory Audit** to review your records. To read a receipt or a serial label from a photo, configure a text recognition model as well.
 
-- **`cataloger` (`text.generate`, required for AI features)**: Parses natural-language item and purchase notes into structured Homebox item drafts and produces grounded inventory audits and insurance summaries.
-- **`ocr` (`document.ocr`, optional)**: Extracts text from local receipt or serial-label photos inside the AI assistant dialog. All core inventory and text cataloging features work without configuring an OCR model.
+A cloud model receives the details needed for that request, which may include financial information, receipt images or inventory data. Remove private details before submitting. Check the location, model number, prices, warranty dates and attachments before saving.
 
-## Data Storage & Privacy
-
-- All inventory databases, photos, receipts, and exports are stored locally inside your Nimi-managed Electron profile directory (`homebox-data/homebox.db` and `homebox-data/storage/`).
-- The embedded Go backend binds exclusively to an ephemeral loopback port (`127.0.0.1`) authenticated by a per-launch host key between Electron and the local service.
-- Upstream analytics, GitHub release checks, OpenTelemetry export, and external OIDC redirects are disabled in desktop mode. Only prompts, inventory summaries, or receipt images you explicitly submit to the assistant are sent to the model you configure in Nimi.
-
-## Limitations
-
-- Single-household local desktop profile mode is enabled by default; remote multi-user registration, SMTP password reset, and OIDC sign-in are disabled in the desktop package.
-- AI-generated item fields, warranty dates, and insurance summaries are drafts for your review and do not constitute formal insurance appraisals.
-
-## Help & Source
-
-- Project repository: https://github.com/nimiplatform/homebox
-- Issue tracker: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
-- Upstream project: https://github.com/sysadminsmedia/homebox
+[Homebox project](https://github.com/sysadminsmedia/homebox) · [Report a problem with the Nimi version](https://github.com/nimiplatform/nimi/issues)

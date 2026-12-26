@@ -9,10 +9,10 @@ access_mode: guest-preview
 locales:
   en:
     display_name: Homebox
-    summary: Local-first home inventory, warranty, maintenance, and QR organization system with an embedded Go and SQLite engine, plus an on-demand Nimi AI Home Cataloger and receipt OCR assistant.
+    summary: "Find belongings by room, tag or label. Keep photos, purchase details, warranties and maintenance history with each item."
   zh:
     display_name: Homebox 家庭物品资产管理
-    summary: 本地优先的家庭物品清单、保修、维护与二维码管理系统，内置纯 Go 与 SQLite 引擎，并按需提供 Nimi AI 物品编目助手与票据 OCR 识别。
+    summary: "按房间或标签查找家里的物品，把照片、购买信息、保修到期日和维修记录放在同一份档案里。"
 app_access:
   - runtime.consume
 ai_slots:
@@ -81,3 +81,87 @@ metadata:
   author: SysAdminsMedia and Homebox contributors; Nimi adaptation contributors
   homepage_url: https://github.com/nimiplatform/homebox
   support_url: https://github.com/nimiplatform/nimi/issues
+  storefront:
+    schema_version: 2
+    default_locale: en
+    primary_genre: lifestyle
+    secondary_genres: []
+    tag_ids:
+      - family
+      - local-first
+      - image
+    brand:
+      accent_color: "#305F49"
+      surface_tone: light
+    locales:
+      en:
+        tagline: Remember where you put it and when the warranty ends
+        highlights:
+          - id: locations
+            title: Start with a room
+            description: Browse storage locations and recently added items on the dashboard. Search by name or filter by tag to narrow the list.
+            showcase_id: overview
+          - id: details
+            title: Keep notes with the item
+            description: Record a shelf or container, save model and warranty details and add a maintenance entry after a repair.
+            showcase_id: item
+          - id: receipt
+            title: File a receipt
+            description: With text and OCR models selected, scan a receipt and prepare a draft. Check amounts and dates before saving.
+      zh:
+        tagline: 放在哪里，保修到哪天，都能查到
+        highlights:
+          - id: locations
+            title: 从房间找起
+            description: 首页可以查看物品的存放位置和最近添加的记录。还可以按名称搜索或按标签筛选。
+            showcase_id: overview
+          - id: details
+            title: 把收纳和维修记录放在一起
+            description: 记下物品放在哪个架子或箱子里，保存型号和保修信息，修好后再补一条维护记录。
+            showcase_id: item
+          - id: receipt
+            title: 用小票补全档案
+            description: 选好文字模型和文字识别模型后，可以扫描收据并生成草稿。保存前请核对金额和日期。
+    media:
+      capsule_wide:
+        default: assets/storefront/capsule.png
+        alt:
+          en: Homebox wordmark and an open box with a green label
+          zh: Homebox 名称与贴有绿色标签的开口纸箱
+      hero_banner:
+        default: assets/storefront/hero.png
+        alt:
+          en: An open Homebox carton framed by green shelf lines
+          zh: 绿色置物架线条之间的 Homebox 开口纸箱
+        focal_point:
+          x: 0.74
+          y: 0.5
+      showcase:
+        - id: overview
+          kind: poster
+          target_carrier: desktop
+          is_fictional_sample: true
+          default: assets/storefront/overview.png
+          title:
+            en: Browse your home by room
+            zh: 按房间查看物品
+          caption:
+            en: The sample household has eight locations and six tags. Kitchen holds one item, the recently added coffee pot.
+            zh: 这个示例家庭设有八个位置和六个标签。厨房里有一件物品，就是最近添加的手冲咖啡壶。
+          alt:
+            en: The desktop overview lists a coffee pot, eight storage locations and six tags. Kitchen is marked with a count of one.
+            zh: 桌面首页列出一把手冲咖啡壶、八个存放位置和六个标签。Kitchen 旁标有数字 1。
+        - id: item
+          kind: poster
+          target_carrier: desktop
+          is_fictional_sample: true
+          default: assets/storefront/item.png
+          title:
+            en: Know which shelf to check
+            zh: 记清放在哪一层
+          caption:
+            en: The record for this 600 ml coffee pot says to look on the second shelf in the coffee corner, beside the dripper and filter papers.
+            zh: 这把 600 毫升的咖啡壶收在咖啡角的第二层，滤杯和滤纸就在旁边。打开档案就能查到这条备注。
+          alt:
+            en: The sample coffee pot record shows its kitchen location, storage note, quantity and maintenance tab
+            zh: 手冲咖啡壶示例档案显示厨房位置、收纳备注、数量和维护页签
